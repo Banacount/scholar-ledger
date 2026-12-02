@@ -300,3 +300,4 @@ All table and column names use exact PascalCase matching the MySQL schema:
 * Bryle Jay M. Palitoc
 * Grefin Gregg C. Taguran
 * Lavern Kate A. Abejuela
+* Jet Clev R. Tion
