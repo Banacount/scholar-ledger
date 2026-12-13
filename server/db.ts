@@ -1,10 +1,10 @@
 import 'dotenv/config';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Pool, PoolOptions, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
+import type { Pool, PoolConfig } from 'pg';
 import { hashPassword } from './auth.ts';
 
-export type DbDriver = 'mysql' | 'sqlite';
+export type DbDriver = 'postgres' | 'sqlite';
 
 interface SqliteDbLike {
   exec(sql: string): void;
@@ -16,25 +16,29 @@ interface SqliteDbLike {
 }
 
 declare global {
-  var __smsMysqlPool: Pool | undefined;
+  var __smsPgPool: Pool | undefined;
   var __smsSqliteDb: SqliteDbLike | undefined;
   var __smsInitPromise: Promise<void> | undefined;
+  var __smsPgParsersConfigured: boolean | undefined;
 }
 
-function getMysqlUri(): string | null {
+function getPostgresUri(): string | null {
   const uri =
-    process.env.SERVICE_URI?.trim() ||
     process.env.DATABASE_URL?.trim() ||
-    process.env.MYSQL_URL?.trim();
-  if (uri && uri.startsWith('mysql')) {
-    return uri;
-  }
-  return null;
+    process.env.SERVICE_URI?.trim() ||
+    process.env.POSTGRES_URL?.trim() ||
+    process.env.POSTGRES_PRISMA_URL?.trim() ||
+    process.env.NEON_DATABASE_URL?.trim();
+
+  if (!uri) return null;
+  if (!/^postgres(ql)?:\/\//i.test(uri)) return null;
+  if (uri.includes('YOUR_PASSWORD') || uri.includes('ep-your-host')) return null;
+  return uri;
 }
 
 export function getDbDriver(): DbDriver {
-  if (getMysqlUri() || process.env.MYSQL_HOST?.trim()) {
-    return 'mysql';
+  if (getPostgresUri() || process.env.PGHOST?.trim()) {
+    return 'postgres';
   }
   return 'sqlite';
 }
@@ -56,33 +60,44 @@ export const SCHEMA_TABLES = [
 
 export type SchemaTableName = (typeof SCHEMA_TABLES)[number];
 
-function resolveMysqlDatabase(pathName?: string): string {
-  const envDb = process.env.MYSQL_DATABASE?.trim();
+export const TABLE_AUTO_PK: Partial<Record<SchemaTableName, string>> = {
+  Course: 'CourseID',
+  Subject: 'SubjectID',
+  Teacher: 'TeacherID',
+  Admin: 'AdminID',
+  Section: 'SectionID',
+  SectionSubject: 'SectionSubjectID',
+  Student: 'StudentID',
+  Assessment: 'AssessmentID',
+  StudentScore: 'ScoreID',
+  Attendance: 'AttendanceID',
+  Log: 'LogID',
+};
+
+function resolvePostgresDatabase(pathName?: string): string {
+  const envDb = process.env.PGDATABASE?.trim();
   if (envDb) return envDb;
   const cleaned = (pathName || '').replace(/^\//, '').trim();
-  if (cleaned && cleaned.toLowerCase() !== 'defaultdb') {
-    return cleaned;
-  }
-  return 'sms';
+  return cleaned || 'neondb';
 }
 
 export function getDbConnectionSummary(): string {
-  if (getDbDriver() === 'mysql') {
-    const uri = getMysqlUri();
+  if (getDbDriver() === 'postgres') {
+    const uri = getPostgresUri();
     if (uri) {
       try {
         const parsed = new URL(uri);
-        const dbName = resolveMysqlDatabase(parsed.pathname);
-        const port = parsed.port || '3306';
-        return `MySQL (${parsed.hostname}:${port}/${dbName})`;
+        const dbName = resolvePostgresDatabase(parsed.pathname);
+        const port = parsed.port || '5432';
+        return `PostgreSQL (${parsed.hostname}:${port}/${dbName})`;
       } catch {
-        return 'MySQL (configured via URI)';
+        return 'PostgreSQL (configured via URI)';
       }
     }
-    const host = process.env.MYSQL_HOST?.trim() || 'localhost';
-    const port = process.env.MYSQL_PORT || '3306';
-    const dbName = resolveMysqlDatabase();
-    return `MySQL (${host}:${port}/${dbName})`;
+    const host = process.env.PGHOST?.trim() || 'localhost';
+    const port = process.env.PGPORT || '5432';
+    const dbName = resolvePostgresDatabase();
+    return `PostgreSQL (${host}:${port}/${dbName})`;
   }
   return `SQLite fallback (${path.join('data', 'sms.db')})`;
 }
@@ -91,79 +106,100 @@ export function nowSqlTimestamp(): string {
   return new Date().toISOString().slice(0, 19).replace('T', ' ');
 }
 
-function resolveSslConfig(sslModeFromUri?: string | null): PoolOptions['ssl'] | undefined {
-  const rawCa = process.env.MYSQL_SSL_CA?.trim();
+function resolveSslConfig(sslModeFromUri?: string | null, hostname?: string): PoolConfig['ssl'] {
+  const sslMode = (
+    process.env.PGSSLMODE?.trim() ||
+    sslModeFromUri?.trim() ||
+    ''
+  ).toLowerCase();
+
+  if (sslMode === 'disable') {
+    return undefined;
+  }
+
+  const rawCa = process.env.PG_SSL_CA?.trim() || process.env.MYSQL_SSL_CA?.trim();
   if (rawCa) {
     const pem = rawCa.includes('-----BEGIN')
       ? rawCa.replace(/\\n/g, '\n')
       : Buffer.from(rawCa, 'base64').toString('utf8');
     return {
       ca: pem,
-      rejectUnauthorized: process.env.MYSQL_SSL_REJECT_UNAUTHORIZED !== 'false',
+      rejectUnauthorized: process.env.PG_SSL_REJECT_UNAUTHORIZED !== 'false',
     };
   }
 
   const sslRequired =
-    sslModeFromUri?.toUpperCase() === 'REQUIRED' ||
-    sslModeFromUri?.toUpperCase() === 'VERIFY_CA' ||
-    sslModeFromUri?.toUpperCase() === 'VERIFY_IDENTITY' ||
-    process.env.MYSQL_SSL_REQUIRED === 'true' ||
-    Boolean(getMysqlUri()?.includes('aivencloud.com'));
+    sslMode === 'require' ||
+    sslMode === 'verify-ca' ||
+    sslMode === 'verify-full' ||
+    sslMode === 'prefer' ||
+    Boolean(hostname?.includes('neon.tech')) ||
+    Boolean(hostname && hostname !== 'localhost' && hostname !== '127.0.0.1');
 
   if (sslRequired) {
     return {
-      rejectUnauthorized: false,
+      rejectUnauthorized: process.env.PG_SSL_REJECT_UNAUTHORIZED === 'true',
     };
   }
 
   return undefined;
 }
 
-async function getMysqlPool(): Promise<Pool> {
-  if (globalThis.__smsMysqlPool) {
-    return globalThis.__smsMysqlPool;
+async function getPgPool(): Promise<Pool> {
+  if (globalThis.__smsPgPool) {
+    return globalThis.__smsPgPool;
   }
 
-  const mysql = await import('mysql2/promise');
-  const uri = getMysqlUri();
+  const pgModule = await import('pg');
+  const { Pool: PgPool, types } = pgModule.default ?? pgModule;
 
-  let options: PoolOptions;
+  if (!globalThis.__smsPgParsersConfigured) {
+    // Keep COUNT(*) int8 and NUMERIC(5,2) as JS numbers for parity with SQLite
+    types.setTypeParser(20, (val: string) => Number(val));
+    types.setTypeParser(1700, (val: string) => Number(val));
+    // Keep DATE and TIMESTAMP as plain SQL strings
+    types.setTypeParser(1082, (val: string) => val);
+    types.setTypeParser(1114, (val: string) => val.replace('T', ' ').slice(0, 19));
+    types.setTypeParser(1184, (val: string) => val.replace('T', ' ').slice(0, 19));
+    globalThis.__smsPgParsersConfigured = true;
+  }
+
+  const uri = getPostgresUri();
+  let config: PoolConfig;
+
   if (uri) {
     const parsed = new URL(uri);
-    const sslMode = parsed.searchParams.get('ssl-mode') || parsed.searchParams.get('sslmode');
-    options = {
+    const sslMode = parsed.searchParams.get('sslmode') || parsed.searchParams.get('ssl-mode');
+    const optionsParam = parsed.searchParams.get('options') || undefined;
+    config = {
       host: parsed.hostname,
-      port: Number(parsed.port || 3306),
+      port: Number(parsed.port || 5432),
       user: decodeURIComponent(parsed.username),
       password: decodeURIComponent(parsed.password),
-      database: resolveMysqlDatabase(parsed.pathname),
-      ssl: resolveSslConfig(sslMode),
-      waitForConnections: true,
-      connectionLimit: 5,
-      queueLimit: 0,
-      dateStrings: true,
-      decimalNumbers: true,
-      multipleStatements: false,
+      database: resolvePostgresDatabase(parsed.pathname),
+      ssl: resolveSslConfig(sslMode, parsed.hostname),
+      options: optionsParam,
+      max: 5,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 10_000,
     };
   } else {
-    options = {
-      host: process.env.MYSQL_HOST!.trim(),
-      port: Number(process.env.MYSQL_PORT || 3306),
-      user: process.env.MYSQL_USER?.trim() || 'avnadmin',
-      password: process.env.MYSQL_PASSWORD || '',
-      database: resolveMysqlDatabase(),
-      ssl: resolveSslConfig('REQUIRED'),
-      waitForConnections: true,
-      connectionLimit: 5,
-      queueLimit: 0,
-      dateStrings: true,
-      decimalNumbers: true,
-      multipleStatements: false,
+    const host = process.env.PGHOST!.trim();
+    config = {
+      host,
+      port: Number(process.env.PGPORT || 5432),
+      user: process.env.PGUSER?.trim() || 'postgres',
+      password: process.env.PGPASSWORD || '',
+      database: resolvePostgresDatabase(),
+      ssl: resolveSslConfig(process.env.PGSSLMODE, host),
+      max: 5,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 10_000,
     };
   }
 
-  globalThis.__smsMysqlPool = mysql.createPool(options);
-  return globalThis.__smsMysqlPool;
+  globalThis.__smsPgPool = new PgPool(config);
+  return globalThis.__smsPgPool;
 }
 
 async function getSqliteDb(): Promise<SqliteDbLike> {
@@ -178,7 +214,6 @@ async function getSqliteDb(): Promise<SqliteDbLike> {
   const dbPath = path.join(dataDir, 'sms.db');
   let sqlite = new DatabaseSync(dbPath);
 
-  // If an earlier dev database with snake_case tables exists without PascalCase tables, recreate cleanly
   const oldTable = sqlite
     .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='courses'")
     .get() as { name: string } | undefined;
@@ -197,12 +232,60 @@ async function getSqliteDb(): Promise<SqliteDbLike> {
   return globalThis.__smsSqliteDb;
 }
 
+/**
+ * Translates positional `?` placeholders (outside single/double-quoted SQL literals)
+ * into PostgreSQL `$1, $2, ...` placeholders.
+ */
+function translatePlaceholders(sql: string): string {
+  let out = '';
+  let paramIndex = 1;
+  let inSingle = false;
+  let inDouble = false;
+
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    if (ch === "'" && !inDouble) {
+      out += ch;
+      if (inSingle && sql[i + 1] === "'") {
+        out += "'";
+        i++;
+      } else {
+        inSingle = !inSingle;
+      }
+    } else if (ch === '"' && !inSingle) {
+      out += ch;
+      if (inDouble && sql[i + 1] === '"') {
+        out += '"';
+        i++;
+      } else {
+        inDouble = !inDouble;
+      }
+    } else if (ch === '?' && !inSingle && !inDouble) {
+      out += `$${paramIndex++}`;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function detectInsertPk(sql: string): string | null {
+  if (!/^\s*INSERT\s+INTO\s+/i.test(sql) || /\bRETURNING\b/i.test(sql)) {
+    return null;
+  }
+  const match = sql.match(/^\s*INSERT\s+INTO\s+"?([A-Za-z0-9_]+)"?/i);
+  if (!match) return null;
+  const tableName = match[1] as SchemaTableName;
+  return TABLE_AUTO_PK[tableName] ?? null;
+}
+
 export const db = {
   async query<T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> {
-    if (getDbDriver() === 'mysql') {
-      const pool = await getMysqlPool();
-      const [rows] = await pool.query<RowDataPacket[]>(sql, params);
-      return rows as unknown as T[];
+    if (getDbDriver() === 'postgres') {
+      const pool = await getPgPool();
+      const pgSql = params.length > 0 ? translatePlaceholders(sql) : sql;
+      const res = await pool.query(pgSql, params);
+      return res.rows as T[];
     }
     const sqlite = await getSqliteDb();
     return sqlite.prepare(sql).all(...params) as T[];
@@ -212,10 +295,11 @@ export const db = {
     sql: string,
     params: unknown[] = []
   ): Promise<T | undefined> {
-    if (getDbDriver() === 'mysql') {
-      const pool = await getMysqlPool();
-      const [rows] = await pool.query<RowDataPacket[]>(sql, params);
-      return (rows[0] as unknown as T) ?? undefined;
+    if (getDbDriver() === 'postgres') {
+      const pool = await getPgPool();
+      const pgSql = params.length > 0 ? translatePlaceholders(sql) : sql;
+      const res = await pool.query(pgSql, params);
+      return (res.rows[0] as T) ?? undefined;
     }
     const sqlite = await getSqliteDb();
     return (sqlite.prepare(sql).get(...params) as T) ?? undefined;
@@ -225,12 +309,19 @@ export const db = {
     sql: string,
     params: unknown[] = []
   ): Promise<{ insertId: number; affectedRows: number }> {
-    if (getDbDriver() === 'mysql') {
-      const pool = await getMysqlPool();
-      const [res] = await pool.query<ResultSetHeader>(sql, params);
+    if (getDbDriver() === 'postgres') {
+      const pool = await getPgPool();
+      let pgSql = params.length > 0 ? translatePlaceholders(sql) : sql;
+      const autoPk = detectInsertPk(pgSql);
+      if (autoPk) {
+        pgSql = `${pgSql.replace(/;+\s*$/, '')} RETURNING "${autoPk}"`;
+      }
+      const res = await pool.query(pgSql, params);
+      const insertId =
+        autoPk && res.rows[0] ? Number((res.rows[0] as Record<string, unknown>)[autoPk] || 0) : 0;
       return {
-        insertId: Number(res.insertId || 0),
-        affectedRows: Number(res.affectedRows || 0),
+        insertId,
+        affectedRows: Number(res.rowCount || 0),
       };
     }
     const sqlite = await getSqliteDb();
@@ -242,184 +333,181 @@ export const db = {
   },
 };
 
-const MYSQL_SCHEMA_STATEMENTS = [
-  `CREATE TABLE IF NOT EXISTS \`Course\` (
-    \`CourseID\` int PRIMARY KEY AUTO_INCREMENT,
-    \`CourseName\` varchar(100) UNIQUE NOT NULL
+export async function resetPostgresSequences(tables: readonly SchemaTableName[] = SCHEMA_TABLES): Promise<void> {
+  if (getDbDriver() !== 'postgres') return;
+  for (const tbl of tables) {
+    const pk = TABLE_AUTO_PK[tbl];
+    if (!pk) continue;
+    await db.query(
+      `SELECT setval(pg_get_serial_sequence('"${tbl}"', '${pk}'), COALESCE((SELECT MAX("${pk}") FROM "${tbl}"), 0) + 1, false)`
+    );
+  }
+}
+
+const POSTGRES_SCHEMA_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS "Course" (
+    "CourseID" INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "CourseName" VARCHAR(100) UNIQUE NOT NULL
   )`,
-  `CREATE TABLE IF NOT EXISTS \`Subject\` (
-    \`SubjectID\` int PRIMARY KEY AUTO_INCREMENT,
-    \`SubjectName\` varchar(100) NOT NULL
+  `CREATE TABLE IF NOT EXISTS "Subject" (
+    "SubjectID" INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "SubjectName" VARCHAR(100) NOT NULL
   )`,
-  `CREATE TABLE IF NOT EXISTS \`CourseSubject\` (
-    \`SubjectID\` int NOT NULL,
-    \`CourseID\` int NOT NULL,
-    PRIMARY KEY (\`CourseID\`, \`SubjectID\`),
-    FOREIGN KEY (\`CourseID\`) REFERENCES \`Course\` (\`CourseID\`),
-    FOREIGN KEY (\`SubjectID\`) REFERENCES \`Subject\` (\`SubjectID\`)
+  `CREATE TABLE IF NOT EXISTS "CourseSubject" (
+    "SubjectID" INTEGER NOT NULL REFERENCES "Subject"("SubjectID"),
+    "CourseID" INTEGER NOT NULL REFERENCES "Course"("CourseID"),
+    PRIMARY KEY ("CourseID", "SubjectID")
   )`,
-  `CREATE TABLE IF NOT EXISTS \`Teacher\` (
-    \`TeacherID\` int PRIMARY KEY AUTO_INCREMENT,
-    \`Name\` varchar(100) NOT NULL,
-    \`Email\` varchar(100) UNIQUE NOT NULL,
-    \`Password\` varchar(255) NOT NULL
+  `CREATE TABLE IF NOT EXISTS "Teacher" (
+    "TeacherID" INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "Name" VARCHAR(100) NOT NULL,
+    "Email" VARCHAR(100) UNIQUE NOT NULL,
+    "Password" VARCHAR(255) NOT NULL
   )`,
-  `CREATE TABLE IF NOT EXISTS \`Admin\` (
-    \`AdminID\` int PRIMARY KEY AUTO_INCREMENT,
-    \`Name\` varchar(100) NOT NULL,
-    \`Email\` varchar(100) UNIQUE NOT NULL,
-    \`Password\` varchar(255) NOT NULL
+  `CREATE TABLE IF NOT EXISTS "Admin" (
+    "AdminID" INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "Name" VARCHAR(100) NOT NULL,
+    "Email" VARCHAR(100) UNIQUE NOT NULL,
+    "Password" VARCHAR(255) NOT NULL
   )`,
-  `CREATE TABLE IF NOT EXISTS \`Section\` (
-    \`SectionID\` int PRIMARY KEY AUTO_INCREMENT,
-    \`CourseID\` int NOT NULL,
-    \`SectionName\` varchar(50) NOT NULL,
-    FOREIGN KEY (\`CourseID\`) REFERENCES \`Course\` (\`CourseID\`)
+  `CREATE TABLE IF NOT EXISTS "Section" (
+    "SectionID" INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "CourseID" INTEGER NOT NULL REFERENCES "Course"("CourseID"),
+    "SectionName" VARCHAR(50) NOT NULL
   )`,
-  `CREATE TABLE IF NOT EXISTS \`SectionSubject\` (
-    \`SectionSubjectID\` int PRIMARY KEY AUTO_INCREMENT,
-    \`SectionID\` int NOT NULL,
-    \`SubjectID\` int NOT NULL,
-    \`TeacherID\` int NOT NULL,
-    FOREIGN KEY (\`SectionID\`) REFERENCES \`Section\` (\`SectionID\`),
-    FOREIGN KEY (\`SubjectID\`) REFERENCES \`Subject\` (\`SubjectID\`),
-    FOREIGN KEY (\`TeacherID\`) REFERENCES \`Teacher\` (\`TeacherID\`)
+  `CREATE TABLE IF NOT EXISTS "SectionSubject" (
+    "SectionSubjectID" INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "SectionID" INTEGER NOT NULL REFERENCES "Section"("SectionID"),
+    "SubjectID" INTEGER NOT NULL REFERENCES "Subject"("SubjectID"),
+    "TeacherID" INTEGER NOT NULL REFERENCES "Teacher"("TeacherID")
   )`,
-  `CREATE TABLE IF NOT EXISTS \`Student\` (
-    \`StudentID\` int PRIMARY KEY AUTO_INCREMENT,
-    \`SectionID\` int NOT NULL,
-    \`Name\` varchar(100) NOT NULL,
-    \`Email\` varchar(100) UNIQUE,
-    \`Status\` varchar(20) DEFAULT 'Active',
-    FOREIGN KEY (\`SectionID\`) REFERENCES \`Section\` (\`SectionID\`)
+  `CREATE TABLE IF NOT EXISTS "Student" (
+    "StudentID" INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "SectionID" INTEGER NOT NULL REFERENCES "Section"("SectionID"),
+    "Name" VARCHAR(100) NOT NULL,
+    "Email" VARCHAR(100) UNIQUE,
+    "Status" VARCHAR(20) DEFAULT 'Active'
   )`,
-  `CREATE TABLE IF NOT EXISTS \`Assessment\` (
-    \`AssessmentID\` int PRIMARY KEY AUTO_INCREMENT,
-    \`SubjectID\` int NOT NULL,
-    \`Title\` varchar(100) NOT NULL,
-    \`MaxScore\` decimal(5,2) NOT NULL,
-    \`AssessmentType\` varchar(50) NOT NULL,
-    FOREIGN KEY (\`SubjectID\`) REFERENCES \`Subject\` (\`SubjectID\`)
+  `CREATE TABLE IF NOT EXISTS "Assessment" (
+    "AssessmentID" INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "SubjectID" INTEGER NOT NULL REFERENCES "Subject"("SubjectID"),
+    "Title" VARCHAR(100) NOT NULL,
+    "MaxScore" NUMERIC(5,2) NOT NULL,
+    "AssessmentType" VARCHAR(50) NOT NULL
   )`,
-  `CREATE TABLE IF NOT EXISTS \`StudentScore\` (
-    \`ScoreID\` int PRIMARY KEY AUTO_INCREMENT,
-    \`AssessmentID\` int NOT NULL,
-    \`StudentID\` int NOT NULL,
-    \`Score\` decimal(5,2) NOT NULL,
-    \`Remarks\` varchar(255),
-    FOREIGN KEY (\`AssessmentID\`) REFERENCES \`Assessment\` (\`AssessmentID\`),
-    FOREIGN KEY (\`StudentID\`) REFERENCES \`Student\` (\`StudentID\`)
+  `CREATE TABLE IF NOT EXISTS "StudentScore" (
+    "ScoreID" INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "AssessmentID" INTEGER NOT NULL REFERENCES "Assessment"("AssessmentID"),
+    "StudentID" INTEGER NOT NULL REFERENCES "Student"("StudentID"),
+    "Score" NUMERIC(5,2) NOT NULL,
+    "Remarks" VARCHAR(255)
   )`,
-  `CREATE TABLE IF NOT EXISTS \`Attendance\` (
-    \`AttendanceID\` int PRIMARY KEY AUTO_INCREMENT,
-    \`StudentID\` int NOT NULL,
-    \`SubjectID\` int NOT NULL,
-    \`Date\` date NOT NULL,
-    \`Status\` varchar(20) NOT NULL,
-    FOREIGN KEY (\`StudentID\`) REFERENCES \`Student\` (\`StudentID\`),
-    FOREIGN KEY (\`SubjectID\`) REFERENCES \`Subject\` (\`SubjectID\`)
+  `CREATE TABLE IF NOT EXISTS "Attendance" (
+    "AttendanceID" INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "StudentID" INTEGER NOT NULL REFERENCES "Student"("StudentID"),
+    "SubjectID" INTEGER NOT NULL REFERENCES "Subject"("SubjectID"),
+    "Date" DATE NOT NULL,
+    "Status" VARCHAR(20) NOT NULL
   )`,
-  `CREATE TABLE IF NOT EXISTS \`Log\` (
-    \`LogID\` int PRIMARY KEY AUTO_INCREMENT,
-    \`TeacherID\` int,
-    \`AdminID\` int,
-    \`Reason\` varchar(255) NOT NULL,
-    \`ActionType\` varchar(10) NOT NULL,
-    \`AffectedTable\` varchar(20) NOT NULL,
-    \`AffectedRecordID\` int NOT NULL,
-    \`Timestamp\` datetime DEFAULT CURRENT_TIMESTAMP,
-    \`Status\` varchar(10) DEFAULT 'Pending',
-    FOREIGN KEY (\`TeacherID\`) REFERENCES \`Teacher\` (\`TeacherID\`),
-    FOREIGN KEY (\`AdminID\`) REFERENCES \`Admin\` (\`AdminID\`)
+  `CREATE TABLE IF NOT EXISTS "Log" (
+    "LogID" INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "TeacherID" INTEGER REFERENCES "Teacher"("TeacherID"),
+    "AdminID" INTEGER REFERENCES "Admin"("AdminID"),
+    "Reason" VARCHAR(255) NOT NULL,
+    "ActionType" VARCHAR(10) NOT NULL,
+    "AffectedTable" VARCHAR(20) NOT NULL,
+    "AffectedRecordID" INTEGER NOT NULL,
+    "Timestamp" TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    "Status" VARCHAR(10) DEFAULT 'Pending'
   )`,
 ];
 
 const SQLITE_SCHEMA_SQL = `
-  CREATE TABLE IF NOT EXISTS Course (
-    CourseID INTEGER PRIMARY KEY AUTOINCREMENT,
-    CourseName TEXT UNIQUE NOT NULL
+  CREATE TABLE IF NOT EXISTS "Course" (
+    "CourseID" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "CourseName" TEXT UNIQUE NOT NULL
   );
 
-  CREATE TABLE IF NOT EXISTS Subject (
-    SubjectID INTEGER PRIMARY KEY AUTOINCREMENT,
-    SubjectName TEXT NOT NULL
+  CREATE TABLE IF NOT EXISTS "Subject" (
+    "SubjectID" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "SubjectName" TEXT NOT NULL
   );
 
-  CREATE TABLE IF NOT EXISTS CourseSubject (
-    SubjectID INTEGER NOT NULL REFERENCES Subject(SubjectID),
-    CourseID INTEGER NOT NULL REFERENCES Course(CourseID),
-    PRIMARY KEY (CourseID, SubjectID)
+  CREATE TABLE IF NOT EXISTS "CourseSubject" (
+    "SubjectID" INTEGER NOT NULL REFERENCES "Subject"("SubjectID"),
+    "CourseID" INTEGER NOT NULL REFERENCES "Course"("CourseID"),
+    PRIMARY KEY ("CourseID", "SubjectID")
   );
 
-  CREATE TABLE IF NOT EXISTS Teacher (
-    TeacherID INTEGER PRIMARY KEY AUTOINCREMENT,
-    Name TEXT NOT NULL,
-    Email TEXT UNIQUE NOT NULL,
-    Password TEXT NOT NULL
+  CREATE TABLE IF NOT EXISTS "Teacher" (
+    "TeacherID" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "Name" TEXT NOT NULL,
+    "Email" TEXT UNIQUE NOT NULL,
+    "Password" TEXT NOT NULL
   );
 
-  CREATE TABLE IF NOT EXISTS Admin (
-    AdminID INTEGER PRIMARY KEY AUTOINCREMENT,
-    Name TEXT NOT NULL,
-    Email TEXT UNIQUE NOT NULL,
-    Password TEXT NOT NULL
+  CREATE TABLE IF NOT EXISTS "Admin" (
+    "AdminID" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "Name" TEXT NOT NULL,
+    "Email" TEXT UNIQUE NOT NULL,
+    "Password" TEXT NOT NULL
   );
 
-  CREATE TABLE IF NOT EXISTS Section (
-    SectionID INTEGER PRIMARY KEY AUTOINCREMENT,
-    CourseID INTEGER NOT NULL REFERENCES Course(CourseID),
-    SectionName TEXT NOT NULL
+  CREATE TABLE IF NOT EXISTS "Section" (
+    "SectionID" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "CourseID" INTEGER NOT NULL REFERENCES "Course"("CourseID"),
+    "SectionName" TEXT NOT NULL
   );
 
-  CREATE TABLE IF NOT EXISTS SectionSubject (
-    SectionSubjectID INTEGER PRIMARY KEY AUTOINCREMENT,
-    SectionID INTEGER NOT NULL REFERENCES Section(SectionID),
-    SubjectID INTEGER NOT NULL REFERENCES Subject(SubjectID),
-    TeacherID INTEGER NOT NULL REFERENCES Teacher(TeacherID)
+  CREATE TABLE IF NOT EXISTS "SectionSubject" (
+    "SectionSubjectID" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "SectionID" INTEGER NOT NULL REFERENCES "Section"("SectionID"),
+    "SubjectID" INTEGER NOT NULL REFERENCES "Subject"("SubjectID"),
+    "TeacherID" INTEGER NOT NULL REFERENCES "Teacher"("TeacherID")
   );
 
-  CREATE TABLE IF NOT EXISTS Student (
-    StudentID INTEGER PRIMARY KEY AUTOINCREMENT,
-    SectionID INTEGER NOT NULL REFERENCES Section(SectionID),
-    Name TEXT NOT NULL,
-    Email TEXT UNIQUE,
-    Status TEXT DEFAULT 'Active'
+  CREATE TABLE IF NOT EXISTS "Student" (
+    "StudentID" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "SectionID" INTEGER NOT NULL REFERENCES "Section"("SectionID"),
+    "Name" TEXT NOT NULL,
+    "Email" TEXT UNIQUE,
+    "Status" TEXT DEFAULT 'Active'
   );
 
-  CREATE TABLE IF NOT EXISTS Assessment (
-    AssessmentID INTEGER PRIMARY KEY AUTOINCREMENT,
-    SubjectID INTEGER NOT NULL REFERENCES Subject(SubjectID),
-    Title TEXT NOT NULL,
-    MaxScore REAL NOT NULL,
-    AssessmentType TEXT NOT NULL
+  CREATE TABLE IF NOT EXISTS "Assessment" (
+    "AssessmentID" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "SubjectID" INTEGER NOT NULL REFERENCES "Subject"("SubjectID"),
+    "Title" TEXT NOT NULL,
+    "MaxScore" REAL NOT NULL,
+    "AssessmentType" TEXT NOT NULL
   );
 
-  CREATE TABLE IF NOT EXISTS StudentScore (
-    ScoreID INTEGER PRIMARY KEY AUTOINCREMENT,
-    AssessmentID INTEGER NOT NULL REFERENCES Assessment(AssessmentID),
-    StudentID INTEGER NOT NULL REFERENCES Student(StudentID),
-    Score REAL NOT NULL,
-    Remarks TEXT
+  CREATE TABLE IF NOT EXISTS "StudentScore" (
+    "ScoreID" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "AssessmentID" INTEGER NOT NULL REFERENCES "Assessment"("AssessmentID"),
+    "StudentID" INTEGER NOT NULL REFERENCES "Student"("StudentID"),
+    "Score" REAL NOT NULL,
+    "Remarks" TEXT
   );
 
-  CREATE TABLE IF NOT EXISTS Attendance (
-    AttendanceID INTEGER PRIMARY KEY AUTOINCREMENT,
-    StudentID INTEGER NOT NULL REFERENCES Student(StudentID),
-    SubjectID INTEGER NOT NULL REFERENCES Subject(SubjectID),
-    Date TEXT NOT NULL,
-    Status TEXT NOT NULL
+  CREATE TABLE IF NOT EXISTS "Attendance" (
+    "AttendanceID" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "StudentID" INTEGER NOT NULL REFERENCES "Student"("StudentID"),
+    "SubjectID" INTEGER NOT NULL REFERENCES "Subject"("SubjectID"),
+    "Date" TEXT NOT NULL,
+    "Status" TEXT NOT NULL
   );
 
-  CREATE TABLE IF NOT EXISTS Log (
-    LogID INTEGER PRIMARY KEY AUTOINCREMENT,
-    TeacherID INTEGER REFERENCES Teacher(TeacherID),
-    AdminID INTEGER REFERENCES Admin(AdminID),
-    Reason TEXT NOT NULL,
-    ActionType TEXT NOT NULL,
-    AffectedTable TEXT NOT NULL,
-    AffectedRecordID INTEGER NOT NULL,
-    Timestamp TEXT DEFAULT (datetime('now')),
-    Status TEXT DEFAULT 'Pending'
+  CREATE TABLE IF NOT EXISTS "Log" (
+    "LogID" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "TeacherID" INTEGER REFERENCES "Teacher"("TeacherID"),
+    "AdminID" INTEGER REFERENCES "Admin"("AdminID"),
+    "Reason" TEXT NOT NULL,
+    "ActionType" TEXT NOT NULL,
+    "AffectedTable" TEXT NOT NULL,
+    "AffectedRecordID" INTEGER NOT NULL,
+    "Timestamp" TEXT DEFAULT (datetime('now')),
+    "Status" TEXT DEFAULT 'Pending'
   );
 `;
 
@@ -430,11 +518,11 @@ export async function initDatabase(): Promise<void> {
 
   globalThis.__smsInitPromise = (async () => {
     const driver = getDbDriver();
-    if (driver === 'mysql') {
+    if (driver === 'postgres') {
       const summary = getDbConnectionSummary();
       console.log(`[DB] Connecting to ${summary}...`);
       try {
-        for (const stmt of MYSQL_SCHEMA_STATEMENTS) {
+        for (const stmt of POSTGRES_SCHEMA_STATEMENTS) {
           await db.execute(stmt);
         }
         console.log(`[DB] Connected and verified schema on ${summary}.`);
@@ -444,7 +532,7 @@ export async function initDatabase(): Promise<void> {
       }
     } else {
       console.warn(
-        `[DB] No SERVICE_URI configured — using local ${getDbConnectionSummary()}.`
+        `[DB] No DATABASE_URL/SERVICE_URI configured — using local ${getDbConnectionSummary()}.`
       );
       const sqlite = await getSqliteDb();
       sqlite.exec(SQLITE_SCHEMA_SQL);
@@ -457,23 +545,6 @@ export async function initDatabase(): Promise<void> {
   });
 
   return globalThis.__smsInitPromise;
-}
-
-async function seedDefaultAdmins(
-  admins: Array<[string, string]>,
-  passwordHash: string
-): Promise<void> {
-  const adminCount = await db.queryOne<{ c: number }>('SELECT COUNT(*) as c FROM Admin');
-  if ((adminCount?.c ?? 0) > 0) {
-    return;
-  }
-  for (const [name, email] of admins) {
-    await db.execute('INSERT INTO Admin (Name, Email, Password) VALUES (?, ?, ?)', [
-      name,
-      email,
-      passwordHash,
-    ]);
-  }
 }
 
 export async function seedIfEmpty(): Promise<void> {
@@ -493,15 +564,25 @@ export async function seedIfEmpty(): Promise<void> {
     ['Janine Soriano', 'janine.soriano@sample.ph'],
   ];
 
-  const courseCount = await db.queryOne<{ c: number }>('SELECT COUNT(*) as c FROM Course');
+  const courseCount = await db.queryOne<{ c: number }>('SELECT COUNT(*) AS c FROM "Course"');
   if ((courseCount?.c ?? 0) > 0) {
-    await seedDefaultAdmins(admins, defaultAdminHash);
+    const adminCount = await db.queryOne<{ c: number }>('SELECT COUNT(*) AS c FROM "Admin"');
+    if ((adminCount?.c ?? 0) === 0) {
+      for (const [name, email] of admins) {
+        await db.execute('INSERT INTO "Admin" ("Name", "Email", "Password") VALUES (?, ?, ?)', [
+          name,
+          email,
+          defaultAdminHash,
+        ]);
+      }
+      await resetPostgresSequences(['Admin']);
+    }
     return;
   }
 
   const courses = ['BSIT', 'BSCS', 'BSIS', 'BSEMC', 'BSCpE', 'BSECE', 'BSEE', 'BSCE', 'BSArch', 'BSTM'];
   for (const name of courses) {
-    await db.execute('INSERT INTO Course (CourseName) VALUES (?)', [name]);
+    await db.execute('INSERT INTO "Course" ("CourseName") VALUES (?)', [name]);
   }
 
   const subjects = [
@@ -518,7 +599,7 @@ export async function seedIfEmpty(): Promise<void> {
     'Philippine History',
   ];
   for (const name of subjects) {
-    await db.execute('INSERT INTO Subject (SubjectName) VALUES (?)', [name]);
+    await db.execute('INSERT INTO "Subject" ("SubjectName") VALUES (?)', [name]);
   }
 
   const courseSubjects: Array<[number, number]> = [
@@ -531,7 +612,10 @@ export async function seedIfEmpty(): Promise<void> {
     [9, 11],
   ];
   for (const [cid, sid] of courseSubjects) {
-    await db.execute('INSERT INTO CourseSubject (CourseID, SubjectID) VALUES (?, ?)', [cid, sid]);
+    await db.execute('INSERT INTO "CourseSubject" ("CourseID", "SubjectID") VALUES (?, ?)', [
+      cid,
+      sid,
+    ]);
   }
 
   const teachers: Array<[string, string]> = [
@@ -547,14 +631,23 @@ export async function seedIfEmpty(): Promise<void> {
     ['Rodel Castillo', 'rodel.castillo@sample.ph'],
   ];
   for (const [name, email] of teachers) {
-    await db.execute('INSERT INTO Teacher (Name, Email, Password) VALUES (?, ?, ?)', [
+    await db.execute('INSERT INTO "Teacher" ("Name", "Email", "Password") VALUES (?, ?, ?)', [
       name,
       email,
       defaultTeacherHash,
     ]);
   }
 
-  await seedDefaultAdmins(admins, defaultAdminHash);
+  const adminCount = await db.queryOne<{ c: number }>('SELECT COUNT(*) AS c FROM "Admin"');
+  if ((adminCount?.c ?? 0) === 0) {
+    for (const [name, email] of admins) {
+      await db.execute('INSERT INTO "Admin" ("Name", "Email", "Password") VALUES (?, ?, ?)', [
+        name,
+        email,
+        defaultAdminHash,
+      ]);
+    }
+  }
 
   const sections: Array<[number, string]> = [
     [1, 'IT2R2'],
@@ -569,7 +662,7 @@ export async function seedIfEmpty(): Promise<void> {
     [9, 'ARCH2A'],
   ];
   for (const [cid, name] of sections) {
-    await db.execute('INSERT INTO Section (CourseID, SectionName) VALUES (?, ?)', [cid, name]);
+    await db.execute('INSERT INTO "Section" ("CourseID", "SectionName") VALUES (?, ?)', [cid, name]);
   }
 
   const sectionSubjects: Array<[number, number, number]> = [
@@ -591,7 +684,7 @@ export async function seedIfEmpty(): Promise<void> {
   ];
   for (const [secId, subId, tId] of sectionSubjects) {
     await db.execute(
-      'INSERT INTO SectionSubject (SectionID, SubjectID, TeacherID) VALUES (?, ?, ?)',
+      'INSERT INTO "SectionSubject" ("SectionID", "SubjectID", "TeacherID") VALUES (?, ?, ?)',
       [secId, subId, tId]
     );
   }
@@ -612,12 +705,10 @@ export async function seedIfEmpty(): Promise<void> {
     [10, 'Maricel Ybanez', 'maricel.ybanez@student.sample.ph', 'Active'],
   ];
   for (const [secId, name, email, status] of students) {
-    await db.execute('INSERT INTO Student (SectionID, Name, Email, Status) VALUES (?, ?, ?, ?)', [
-      secId,
-      name,
-      email,
-      status,
-    ]);
+    await db.execute(
+      'INSERT INTO "Student" ("SectionID", "Name", "Email", "Status") VALUES (?, ?, ?, ?)',
+      [secId, name, email, status]
+    );
   }
 
   const assessments: Array<[number, string, number, string]> = [
@@ -634,7 +725,7 @@ export async function seedIfEmpty(): Promise<void> {
   ];
   for (const [subId, title, maxScore, type] of assessments) {
     await db.execute(
-      'INSERT INTO Assessment (SubjectID, Title, MaxScore, AssessmentType) VALUES (?, ?, ?, ?)',
+      'INSERT INTO "Assessment" ("SubjectID", "Title", "MaxScore", "AssessmentType") VALUES (?, ?, ?, ?)',
       [subId, title, maxScore, type]
     );
   }
@@ -655,7 +746,7 @@ export async function seedIfEmpty(): Promise<void> {
   ];
   for (const [assId, stuId, score, remarks] of scores) {
     await db.execute(
-      'INSERT INTO StudentScore (AssessmentID, StudentID, Score, Remarks) VALUES (?, ?, ?, ?)',
+      'INSERT INTO "StudentScore" ("AssessmentID", "StudentID", "Score", "Remarks") VALUES (?, ?, ?, ?)',
       [assId, stuId, score, remarks]
     );
   }
@@ -672,7 +763,7 @@ export async function seedIfEmpty(): Promise<void> {
   ];
   for (const [stuId, subId, date, status] of attendanceRows) {
     await db.execute(
-      'INSERT INTO Attendance (StudentID, SubjectID, Date, Status) VALUES (?, ?, ?, ?)',
+      'INSERT INTO "Attendance" ("StudentID", "SubjectID", "Date", "Status") VALUES (?, ?, ?, ?)',
       [stuId, subId, date, status]
     );
   }
@@ -691,8 +782,10 @@ export async function seedIfEmpty(): Promise<void> {
   ];
   for (const [tId, aId, reason, action, table, recId, ts, status] of logs) {
     await db.execute(
-      'INSERT INTO Log (TeacherID, AdminID, Reason, ActionType, AffectedTable, AffectedRecordID, Timestamp, Status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO "Log" ("TeacherID", "AdminID", "Reason", "ActionType", "AffectedTable", "AffectedRecordID", "Timestamp", "Status") VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       [tId, aId, reason, action, table, recId, ts, status]
     );
   }
+
+  await resetPostgresSequences();
 }

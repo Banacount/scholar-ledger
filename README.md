@@ -2,7 +2,7 @@
 
 A lightweight, full-stack **TypeScript** Student Management System built for **Teachers** and **Administrators**, featuring role-scoped academic records, mandatory reason logging for sensitive changes, an admin audit review queue, and a built-in Direct Database Control panel.
 
-Designed to run locally out of the box with **SQLite fallback**, connect seamlessly to **Aiven MySQL** (`sms` database), and deploy cleanly to **Vercel**.
+Designed to run locally out of the box with **SQLite fallback**, connect seamlessly to **Neon PostgreSQL**, and deploy cleanly to **Vercel**.
 
 ---
 
@@ -15,7 +15,7 @@ Designed to run locally out of the box with **SQLite fallback**, connect seamles
 5. [Step-by-Step Tutorials](#step-by-step-tutorials)
    - [Tutorial 1: Teacher Workflow](#tutorial-1-teacher-workflow)
    - [Tutorial 2: Admin Review & Direct Database Control](#tutorial-2-admin-review--direct-database-control)
-   - [Tutorial 3: Connect Your Aiven MySQL Database](#tutorial-3-connect-your-aiven-mysql-database)
+   - [Tutorial 3: Connect Your Neon PostgreSQL Database](#tutorial-3-connect-your-neon-postgresql-database)
    - [Tutorial 4: Reset & Re-seed via Bruno / API](#tutorial-4-reset--re-seed-via-bruno--api)
    - [Tutorial 5: Deploy to Vercel](#tutorial-5-deploy-to-vercel)
 6. [Database Schema (12 Tables)](#database-schema-12-tables)
@@ -38,8 +38,8 @@ Designed to run locally out of the box with **SQLite fallback**, connect seamles
   - Teacher mutations are queued in `Log` as `Pending` for Admin review; Student deletions soft-archive the record so Admins can restore it with one click if rejected.
 - **Admin Database Control Panel (`/database`)**
   - Inspect all 12 tables, add/edit/delete rows directly, run single-statement SQL queries, view recent change logs, and clear or reset-and-reseed the database.
-- **Zero-Config Local Mode + Cloud MySQL**
-  - Uses Node's built-in SQLite (`data/sms.db`) automatically if `SERVICE_URI` is not set, or connects to Aiven MySQL (`sms`) with SSL when `SERVICE_URI` is provided.
+- **Zero-Config Local Mode + Neon PostgreSQL**
+  - Uses Node's built-in SQLite (`data/sms.db`) automatically if `DATABASE_URL` (or `SERVICE_URI`) is not set, or connects to **Neon PostgreSQL** over SSL when configured.
 
 ---
 
@@ -47,7 +47,7 @@ Designed to run locally out of the box with **SQLite fallback**, connect seamles
 
 - **Frontend:** React 19, TypeScript, Tailwind CSS v4, Lucide Icons, Vite
 - **Backend:** Express.js, TypeScript (`tsx`), Stateless HMAC-SHA256 Bearer Authentication (`scrypt` password hashing)
-- **Database:** `mysql2` (Aiven MySQL) with automatic fallback to `node:sqlite`
+- **Database:** `pg` (Neon PostgreSQL) with automatic fallback to `node:sqlite`
 - **Deployment:** Vercel (`vercel.json` + `/api/index.ts` serverless entry)
 
 ```text
@@ -57,7 +57,7 @@ Designed to run locally out of the box with **SQLite fallback**, connect seamles
 ├── server/
 │   ├── app.ts                   # Express app factory & API mounting
 │   ├── auth.ts                  # scrypt password hashing & HMAC-SHA256 tokens
-│   ├── db.ts                    # MySQL / SQLite connection, schema init & seeding
+│   ├── db.ts                    # PostgreSQL / SQLite connection, schema init & seeding
 │   └── routes.ts                # REST API endpoints & Admin DB control
 ├── src/
 │   ├── components/
@@ -75,9 +75,10 @@ Designed to run locally out of the box with **SQLite fallback**, connect seamles
 │   │   └── router.ts            # Lightweight SPA history router
 │   ├── App.tsx                  # Main layout, navigation drawer & route resolver
 │   └── types.ts                 # Shared TypeScript interfaces matching all 12 tables
+├── neon_postgres_setup.sql      # Standalone PostgreSQL schema & seed script for Neon
 ├── server.ts                    # Local/Node dev & production server (port 3000)
 ├── vercel.json                  # Vercel API & SPA routing rules
-└── .env.example                 # Minimal environment template (SERVICE_URI & SESSION_SECRET)
+└── .env.example                 # Minimal environment template (DATABASE_URL & SESSION_SECRET)
 ```
 
 ---
@@ -85,7 +86,7 @@ Designed to run locally out of the box with **SQLite fallback**, connect seamles
 ## Quick Start (Run Locally)
 
 ### 1. Prerequisites
-- **Node.js 22+** (required for built-in `node:sqlite` support if running without MySQL)
+- **Node.js 22+** (required for built-in `node:sqlite` support if running without PostgreSQL)
 - **npm**
 
 ### 2. Install dependencies
@@ -99,8 +100,8 @@ Copy `.env.example` to `.env`:
 cp .env.example .env
 ```
 
-- **Option A — Fastest (SQLite fallback):** Leave `SERVICE_URI` empty or skip creating `.env`. The server will automatically create and seed `data/sms.db`.
-- **Option B — Aiven MySQL:** Paste your Aiven `SERVICE_URI` into `.env` (see [Tutorial 3](#tutorial-3-connect-your-aiven-mysql-database)).
+- **Option A — Fastest (SQLite fallback):** Leave `DATABASE_URL` empty or skip creating `.env`. The server will automatically create and seed `data/sms.db`.
+- **Option B — Neon PostgreSQL:** Paste your Neon connection string into `DATABASE_URL` in `.env` (see [Tutorial 3](#tutorial-3-connect-your-neon-postgresql-database)).
 
 Generate a strong `SESSION_SECRET` with Node:
 ```bash
@@ -112,8 +113,8 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 npm run dev
 ```
 Open **http://localhost:3000** in your browser. Look at your terminal logs — the server will clearly print which database it connected to:
-- `[DB] Connecting to MySQL (...)` when `SERVICE_URI` is set, or
-- `[DB] No SERVICE_URI configured — using local SQLite fallback (data/sms.db).` when running locally without MySQL.
+- `[DB] Connecting to PostgreSQL (...)` when `DATABASE_URL` or `SERVICE_URI` is set, or
+- `[DB] No DATABASE_URL/SERVICE_URI configured — using local SQLite fallback (data/sms.db).` when running locally without PostgreSQL.
 
 ### Demo Accounts (Auto-Seeded)
 You can click the **Quick Demo Access** cards on the login page or enter these manually:
@@ -182,21 +183,21 @@ You can click the **Quick Demo Access** cards on the login page or enter these m
 4. **Direct Database Control (`/database`):**
    - Select any of the **12 tables** from the left list to browse live rows (passwords are masked as `••••••••`).
    - Click **Add Row**, **Edit**, or **Delete** on any row directly. (Leaving the password field as `••••••••` when editing keeps the existing password; typing a new one hashes it automatically.)
-   - Switch to the **SQL Console** tab to execute single SQL statements (e.g., `SELECT * FROM Student WHERE Status = 'Active'` or `UPDATE ...`). All SQL mutations are automatically logged to `Log`.
+   - Switch to the **SQL Console** tab to execute single SQL statements (use double quotes for PascalCase names in PostgreSQL, e.g., `SELECT * FROM "Student" WHERE "Status" = 'Active'`). All SQL mutations are automatically logged to `Log`.
    - Use **Clear Academic Data** to wipe all academic/teacher records while keeping Admin accounts, or **Reset & Re-seed Defaults** to restore the sample dataset.
 
 ---
 
-### Tutorial 3: Connect Your Aiven MySQL Database
-1. In your **Aiven Console**, make sure your MySQL service has a database named **`sms`** created.
-2. Copy your Aiven **Service URI** (it usually looks like `mysql://avnadmin:PASSWORD@host.aivencloud.com:PORT/defaultdb?ssl-mode=REQUIRED`).
-3. Put it in your `.env` file:
+### Tutorial 3: Connect Your Neon PostgreSQL Database
+1. Create a free project in the **[Neon Console](https://console.neon.tech)** and copy your **Connection String** (choose **Pooled** or direct `postgresql://...`).
+2. Put it in your `.env` file (`DATABASE_URL` or `SERVICE_URI` are both accepted):
    ```env
-   SERVICE_URI="mysql://avnadmin:YOUR_PASSWORD@your-mysql-host.aivencloud.com:PORT/sms?ssl-mode=REQUIRED"
+   DATABASE_URL="postgresql://neondb_owner:YOUR_PASSWORD@ep-your-host.region.aws.neon.tech/neondb?sslmode=require"
    SESSION_SECRET="your-64-char-random-hex-secret"
    ```
-   > **Note:** Even if your Aiven URI ends with `/defaultdb`, ScholarLedger automatically routes queries to the **`sms`** database unless `MYSQL_DATABASE` or another non-default database name is specified in the path.
-4. Start the server (`npm run dev`). On startup, it verifies all 12 tables exist (`CREATE TABLE IF NOT EXISTS`) and automatically seeds the default courses, subjects, teachers, admins, sections, students, assessments, scores, attendance, and sample logs if `Course` is empty.
+3. **Choose how to initialize the tables & seed data:**
+   - **Automatic on Startup:** Just run `npm run dev` (or deploy to Vercel). On the first request, ScholarLedger creates all 12 quoted PascalCase tables (`CREATE TABLE IF NOT EXISTS`) and seeds the default sample dataset if `"Course"` is empty.
+   - **Manual via Neon SQL Editor / DBeaver:** Open `neon_postgres_setup.sql` in the Neon SQL Editor (or DBeaver) and run it to create all 12 tables, truncate any existing data, seed all default records, and sync PostgreSQL identity sequences.
 
 ---
 
@@ -232,18 +233,18 @@ You can wipe and re-seed the database externally using **Bruno** or `curl` via `
 1. **Push this repository to GitHub.**
 2. In the **Vercel Dashboard**, click **Add New -> Project** and import your GitHub repo.
 3. Add the following **Environment Variables** in Vercel Project Settings:
-   - `SERVICE_URI` = your Aiven MySQL connection string pointing to `/sms?ssl-mode=REQUIRED`
+   - `DATABASE_URL` = your Neon PostgreSQL connection string (`postgresql://...?sslmode=require`)
    - `SESSION_SECRET` = your generated 32+ character random secret
-   > **Important:** Do not skip `SERVICE_URI` on Vercel — serverless functions do not persist local SQLite files across deployments.
+   > **Important:** Do not skip `DATABASE_URL` on Vercel — serverless functions do not persist local SQLite files across deployments.
 4. Click **Deploy**.
    - `vercel.json` automatically builds the Vite frontend (`npm run build`), routes `/api/*` requests to `/api/index.ts`, and rewrites all frontend routes (`/overview`, `/sections`, `/gradebook`, `/database`, etc.) to `/index.html`.
-5. Verify deployment by visiting `https://your-app.vercel.app/api/health` — it should return `{"ok":true,"database":"mysql","target":"MySQL (.../sms)"}`.
+5. Verify deployment by visiting `https://your-app.vercel.app/api/health` — it should return `{"ok":true,"database":"postgres","target":"PostgreSQL (.../neondb)"}`.
 
 ---
 
 ## Database Schema (12 Tables)
 
-All table and column names use exact PascalCase matching the MySQL schema:
+All table and column names use exact double-quoted PascalCase (`"Course"`, `"CourseID"`, etc.) across both PostgreSQL and SQLite:
 
 | Layer | Table | Purpose |
 | :--- | :--- | :--- |

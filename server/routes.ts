@@ -16,6 +16,7 @@ import {
   getDbConnectionSummary,
   getDbDriver,
   nowSqlTimestamp,
+  resetPostgresSequences,
   seedIfEmpty,
 } from './db.ts';
 
@@ -41,8 +42,8 @@ async function recordLog(params: {
   status: 'Pending' | 'Approved' | 'Rejected' | 'Logged';
 }): Promise<number> {
   const result = await db.execute(
-    `INSERT INTO Log (
-      TeacherID, AdminID, Reason, ActionType, AffectedTable, AffectedRecordID, Timestamp, Status
+    `INSERT INTO "Log" (
+      "TeacherID", "AdminID", "Reason", "ActionType", "AffectedTable", "AffectedRecordID", "Timestamp", "Status"
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       params.teacherId ?? null,
@@ -64,7 +65,7 @@ async function verifySectionAccess(
   res: Response
 ): Promise<{ SectionID: number; CourseID: number; SectionName: string } | null> {
   const sec = await db.queryOne<{ SectionID: number; CourseID: number; SectionName: string }>(
-    'SELECT SectionID, CourseID, SectionName FROM Section WHERE SectionID = ?',
+    'SELECT "SectionID", "CourseID", "SectionName" FROM "Section" WHERE "SectionID" = ?',
     [sectionId]
   );
   if (!sec) {
@@ -73,7 +74,7 @@ async function verifySectionAccess(
   }
   if (user.role === 'teacher') {
     const link = await db.queryOne<{ SectionSubjectID: number }>(
-      'SELECT SectionSubjectID FROM SectionSubject WHERE SectionID = ? AND TeacherID = ? LIMIT 1',
+      'SELECT "SectionSubjectID" FROM "SectionSubject" WHERE "SectionID" = ? AND "TeacherID" = ? LIMIT 1',
       [sectionId, user.id]
     );
     if (!link) {
@@ -88,7 +89,7 @@ async function verifySectionAccess(
 apiRouter.get(
   '/health',
   asyncRoute(async (_req, res) => {
-    await db.queryOne('SELECT 1 as ok');
+    await db.queryOne('SELECT 1 AS ok');
     res.json({ ok: true, database: getDbDriver(), target: getDbConnectionSummary() });
   })
 );
@@ -115,11 +116,11 @@ apiRouter.post(
 
     const normalizedEmail = email.trim().toLowerCase();
     const existingTeacher = await db.queryOne(
-      'SELECT TeacherID FROM Teacher WHERE lower(Email) = ?',
+      'SELECT "TeacherID" FROM "Teacher" WHERE lower("Email") = ?',
       [normalizedEmail]
     );
     const existingAdmin = await db.queryOne(
-      'SELECT AdminID FROM Admin WHERE lower(Email) = ?',
+      'SELECT "AdminID" FROM "Admin" WHERE lower("Email") = ?',
       [normalizedEmail]
     );
     if (existingTeacher || existingAdmin) {
@@ -129,7 +130,7 @@ apiRouter.post(
 
     const pwHash = hashPassword(password);
     const info = await db.execute(
-      'INSERT INTO Teacher (Name, Email, Password) VALUES (?, ?, ?)',
+      'INSERT INTO "Teacher" ("Name", "Email", "Password") VALUES (?, ?, ?)',
       [name.trim(), normalizedEmail, pwHash]
     );
 
@@ -176,7 +177,7 @@ apiRouter.post(
         Name: string;
         Email: string;
         Password: string;
-      }>('SELECT * FROM Teacher WHERE lower(Email) = ?', [identifier]);
+      }>('SELECT * FROM "Teacher" WHERE lower("Email") = ?', [identifier]);
 
       if (teacher && verifyPassword(password, teacher.Password)) {
         const authUser = {
@@ -208,7 +209,7 @@ apiRouter.post(
         Name: string;
         Email: string;
         Password: string;
-      }>('SELECT * FROM Admin WHERE lower(Email) = ?', [identifier]);
+      }>('SELECT * FROM "Admin" WHERE lower("Email") = ?', [identifier]);
 
       if (admin && verifyPassword(password, admin.Password)) {
         const authUser = {
@@ -250,99 +251,102 @@ apiRouter.get(
     const sectionsCount = isTeacher
       ? (
           await db.queryOne<{ c: number }>(
-            'SELECT COUNT(DISTINCT SectionID) as c FROM SectionSubject WHERE TeacherID = ?',
+            'SELECT COUNT(DISTINCT "SectionID") AS c FROM "SectionSubject" WHERE "TeacherID" = ?',
             [user.id]
           )
         )?.c ?? 0
-      : (await db.queryOne<{ c: number }>('SELECT COUNT(*) as c FROM Section'))?.c ?? 0;
+      : (await db.queryOne<{ c: number }>('SELECT COUNT(*) AS c FROM "Section"'))?.c ?? 0;
 
     const studentsCount = isTeacher
       ? (
           await db.queryOne<{ c: number }>(
-            `SELECT COUNT(DISTINCT st.StudentID) as c
-             FROM Student st
-             JOIN SectionSubject ss ON ss.SectionID = st.SectionID
-             WHERE ss.TeacherID = ? AND st.Status = 'Active'`,
+            `SELECT COUNT(DISTINCT st."StudentID") AS c
+             FROM "Student" st
+             JOIN "SectionSubject" ss ON ss."SectionID" = st."SectionID"
+             WHERE ss."TeacherID" = ? AND st."Status" = 'Active'`,
             [user.id]
           )
         )?.c ?? 0
       : (
           await db.queryOne<{ c: number }>(
-            "SELECT COUNT(*) as c FROM Student WHERE Status = 'Active'"
+            `SELECT COUNT(*) AS c FROM "Student" WHERE "Status" = 'Active'`
           )
         )?.c ?? 0;
 
     const scoresCount = isTeacher
       ? (
           await db.queryOne<{ c: number }>(
-            `SELECT COUNT(DISTINCT sc.ScoreID) as c
-             FROM StudentScore sc
-             JOIN Student st ON st.StudentID = sc.StudentID
-             JOIN Assessment a ON a.AssessmentID = sc.AssessmentID
-             JOIN SectionSubject ss ON ss.SectionID = st.SectionID AND ss.SubjectID = a.SubjectID
-             WHERE ss.TeacherID = ? AND st.Status = 'Active'`,
+            `SELECT COUNT(DISTINCT sc."ScoreID") AS c
+             FROM "StudentScore" sc
+             JOIN "Student" st ON st."StudentID" = sc."StudentID"
+             JOIN "Assessment" a ON a."AssessmentID" = sc."AssessmentID"
+             JOIN "SectionSubject" ss ON ss."SectionID" = st."SectionID" AND ss."SubjectID" = a."SubjectID"
+             WHERE ss."TeacherID" = ? AND st."Status" = 'Active'`,
             [user.id]
           )
         )?.c ?? 0
-      : (await db.queryOne<{ c: number }>('SELECT COUNT(*) as c FROM StudentScore'))?.c ?? 0;
+      : (await db.queryOne<{ c: number }>('SELECT COUNT(*) AS c FROM "StudentScore"'))?.c ?? 0;
 
     const pendingReviews = isTeacher
       ? (
           await db.queryOne<{ c: number }>(
-            "SELECT COUNT(*) as c FROM Log WHERE TeacherID = ? AND Status = 'Pending'",
+            `SELECT COUNT(*) AS c FROM "Log" WHERE "TeacherID" = ? AND "Status" = 'Pending'`,
             [user.id]
           )
         )?.c ?? 0
-      : (await db.queryOne<{ c: number }>("SELECT COUNT(*) as c FROM Log WHERE Status = 'Pending'"))
-          ?.c ?? 0;
+      : (
+          await db.queryOne<{ c: number }>(
+            `SELECT COUNT(*) AS c FROM "Log" WHERE "Status" = 'Pending'`
+          )
+        )?.c ?? 0;
 
-    const coursesCount = (await db.queryOne<{ c: number }>('SELECT COUNT(*) as c FROM Course'))?.c ?? 0;
-    const subjectsCount = (await db.queryOne<{ c: number }>('SELECT COUNT(*) as c FROM Subject'))?.c ?? 0;
-    const teachersCount = (await db.queryOne<{ c: number }>('SELECT COUNT(*) as c FROM Teacher'))?.c ?? 0;
-    const totalLogs = (await db.queryOne<{ c: number }>('SELECT COUNT(*) as c FROM Log'))?.c ?? 0;
+    const coursesCount = (await db.queryOne<{ c: number }>('SELECT COUNT(*) AS c FROM "Course"'))?.c ?? 0;
+    const subjectsCount = (await db.queryOne<{ c: number }>('SELECT COUNT(*) AS c FROM "Subject"'))?.c ?? 0;
+    const teachersCount = (await db.queryOne<{ c: number }>('SELECT COUNT(*) AS c FROM "Teacher"'))?.c ?? 0;
+    const totalLogs = (await db.queryOne<{ c: number }>('SELECT COUNT(*) AS c FROM "Log"'))?.c ?? 0;
 
     const recentLogs = isTeacher
       ? await db.query(
-          `SELECT l.*, t.Name AS TeacherName, a.Name AS AdminName
-           FROM Log l
-           LEFT JOIN Teacher t ON t.TeacherID = l.TeacherID
-           LEFT JOIN Admin a ON a.AdminID = l.AdminID
-           WHERE l.TeacherID = ? AND l.ActionType IN ('ADD', 'EDIT', 'DELETE')
-           ORDER BY l.Timestamp DESC, l.LogID DESC
+          `SELECT l.*, t."Name" AS "TeacherName", a."Name" AS "AdminName"
+           FROM "Log" l
+           LEFT JOIN "Teacher" t ON t."TeacherID" = l."TeacherID"
+           LEFT JOIN "Admin" a ON a."AdminID" = l."AdminID"
+           WHERE l."TeacherID" = ? AND l."ActionType" IN ('ADD', 'EDIT', 'DELETE')
+           ORDER BY l."Timestamp" DESC, l."LogID" DESC
            LIMIT 6`,
           [user.id]
         )
       : await db.query(
-          `SELECT l.*, t.Name AS TeacherName, a.Name AS AdminName
-           FROM Log l
-           LEFT JOIN Teacher t ON t.TeacherID = l.TeacherID
-           LEFT JOIN Admin a ON a.AdminID = l.AdminID
-           WHERE l.ActionType IN ('ADD', 'EDIT', 'DELETE')
-           ORDER BY CASE WHEN l.Status = 'Pending' THEN 0 ELSE 1 END, l.Timestamp DESC, l.LogID DESC
+          `SELECT l.*, t."Name" AS "TeacherName", a."Name" AS "AdminName"
+           FROM "Log" l
+           LEFT JOIN "Teacher" t ON t."TeacherID" = l."TeacherID"
+           LEFT JOIN "Admin" a ON a."AdminID" = l."AdminID"
+           WHERE l."ActionType" IN ('ADD', 'EDIT', 'DELETE')
+           ORDER BY CASE WHEN l."Status" = 'Pending' THEN 0 ELSE 1 END, l."Timestamp" DESC, l."LogID" DESC
            LIMIT 8`
         );
 
     const sectionSummaries = await db.query(
       `SELECT
-        s.SectionID,
-        s.SectionName,
-        c.CourseName,
-        COUNT(DISTINCT CASE WHEN st.Status = 'Active' THEN st.StudentID END) AS student_count,
-        ROUND(AVG(CASE WHEN st.Status = 'Active' AND a.MaxScore > 0 THEN (sc.Score * 100.0 / a.MaxScore) END), 1) AS avg_grade_pct,
-        COUNT(DISTINCT CASE WHEN st.Status = 'Active' AND att.Status = 'Absent' THEN att.AttendanceID END) AS absences_count
-      FROM Section s
-      JOIN Course c ON c.CourseID = s.CourseID
-      LEFT JOIN Student st ON st.SectionID = s.SectionID
-      LEFT JOIN StudentScore sc ON sc.StudentID = st.StudentID
-      LEFT JOIN Assessment a ON a.AssessmentID = sc.AssessmentID
-      LEFT JOIN Attendance att ON att.StudentID = st.StudentID
+        s."SectionID",
+        s."SectionName",
+        c."CourseName",
+        COUNT(DISTINCT CASE WHEN st."Status" = 'Active' THEN st."StudentID" END) AS student_count,
+        ROUND(CAST(AVG(CASE WHEN st."Status" = 'Active' AND a."MaxScore" > 0 THEN (sc."Score" * 100.0 / a."MaxScore") END) AS NUMERIC), 1) AS avg_grade_pct,
+        COUNT(DISTINCT CASE WHEN st."Status" = 'Active' AND att."Status" = 'Absent' THEN att."AttendanceID" END) AS absences_count
+      FROM "Section" s
+      JOIN "Course" c ON c."CourseID" = s."CourseID"
+      LEFT JOIN "Student" st ON st."SectionID" = s."SectionID"
+      LEFT JOIN "StudentScore" sc ON sc."StudentID" = st."StudentID"
+      LEFT JOIN "Assessment" a ON a."AssessmentID" = sc."AssessmentID"
+      LEFT JOIN "Attendance" att ON att."StudentID" = st."StudentID"
       ${
         isTeacher
-          ? 'WHERE EXISTS (SELECT 1 FROM SectionSubject ss WHERE ss.SectionID = s.SectionID AND ss.TeacherID = ?)'
+          ? 'WHERE EXISTS (SELECT 1 FROM "SectionSubject" ss WHERE ss."SectionID" = s."SectionID" AND ss."TeacherID" = ?)'
           : ''
       }
-      GROUP BY s.SectionID, s.SectionName, c.CourseName
-      ORDER BY s.SectionName ASC`,
+      GROUP BY s."SectionID", s."SectionName", c."CourseName"
+      ORDER BY s."SectionName" ASC`,
       isTeacher ? [user.id] : []
     );
 
@@ -371,7 +375,7 @@ apiRouter.get(
   '/courses',
   requireAuth,
   asyncRoute(async (_req, res) => {
-    res.json(await db.query('SELECT * FROM Course ORDER BY CourseName ASC'));
+    res.json(await db.query('SELECT * FROM "Course" ORDER BY "CourseName" ASC'));
   })
 );
 
@@ -385,7 +389,7 @@ apiRouter.post(
       return;
     }
     try {
-      const info = await db.execute('INSERT INTO Course (CourseName) VALUES (?)', [
+      const info = await db.execute('INSERT INTO "Course" ("CourseName") VALUES (?)', [
         courseName.trim(),
       ]);
       await recordLog({
@@ -396,7 +400,9 @@ apiRouter.post(
         affectedRecordId: info.insertId,
         status: 'Approved',
       });
-      res.status(201).json(await db.queryOne('SELECT * FROM Course WHERE CourseID = ?', [info.insertId]));
+      res
+        .status(201)
+        .json(await db.queryOne('SELECT * FROM "Course" WHERE "CourseID" = ?', [info.insertId]));
     } catch {
       res.status(409).json({ error: 'Course already exists.' });
     }
@@ -407,7 +413,7 @@ apiRouter.get(
   '/subjects',
   requireAuth,
   asyncRoute(async (_req, res) => {
-    res.json(await db.query('SELECT * FROM Subject ORDER BY SubjectName ASC'));
+    res.json(await db.query('SELECT * FROM "Subject" ORDER BY "SubjectName" ASC'));
   })
 );
 
@@ -420,7 +426,7 @@ apiRouter.post(
       res.status(400).json({ error: 'Subject name is required.' });
       return;
     }
-    const info = await db.execute('INSERT INTO Subject (SubjectName) VALUES (?)', [
+    const info = await db.execute('INSERT INTO "Subject" ("SubjectName") VALUES (?)', [
       subjectName.trim(),
     ]);
     await recordLog({
@@ -431,7 +437,9 @@ apiRouter.post(
       affectedRecordId: info.insertId,
       status: 'Approved',
     });
-    res.status(201).json(await db.queryOne('SELECT * FROM Subject WHERE SubjectID = ?', [info.insertId]));
+    res
+      .status(201)
+      .json(await db.queryOne('SELECT * FROM "Subject" WHERE "SubjectID" = ?', [info.insertId]));
   })
 );
 
@@ -440,11 +448,11 @@ apiRouter.get(
   requireAuth,
   asyncRoute(async (_req, res) => {
     const rows = await db.query(
-      `SELECT cs.CourseID, cs.SubjectID, c.CourseName, s.SubjectName
-       FROM CourseSubject cs
-       JOIN Course c ON c.CourseID = cs.CourseID
-       JOIN Subject s ON s.SubjectID = cs.SubjectID
-       ORDER BY c.CourseName ASC, s.SubjectName ASC`
+      `SELECT cs."CourseID", cs."SubjectID", c."CourseName", s."SubjectName"
+       FROM "CourseSubject" cs
+       JOIN "Course" c ON c."CourseID" = cs."CourseID"
+       JOIN "Subject" s ON s."SubjectID" = cs."SubjectID"
+       ORDER BY c."CourseName" ASC, s."SubjectName" ASC`
     );
     res.json(rows);
   })
@@ -460,7 +468,7 @@ apiRouter.post(
       return;
     }
     try {
-      await db.execute('INSERT INTO CourseSubject (CourseID, SubjectID) VALUES (?, ?)', [
+      await db.execute('INSERT INTO "CourseSubject" ("CourseID", "SubjectID") VALUES (?, ?)', [
         Number(courseId),
         Number(subjectId),
       ]);
@@ -485,16 +493,16 @@ apiRouter.get(
   asyncRoute(async (_req, res) => {
     const rows = await db.query(
       `SELECT
-        t.TeacherID,
-        t.Name,
-        t.Email,
-        COUNT(DISTINCT ss.SectionID) AS section_count,
-        COUNT(DISTINCT CASE WHEN st.Status = 'Active' THEN st.StudentID END) AS student_count
-      FROM Teacher t
-      LEFT JOIN SectionSubject ss ON ss.TeacherID = t.TeacherID
-      LEFT JOIN Student st ON st.SectionID = ss.SectionID
-      GROUP BY t.TeacherID, t.Name, t.Email
-      ORDER BY t.Name ASC`
+        t."TeacherID",
+        t."Name",
+        t."Email",
+        COUNT(DISTINCT ss."SectionID") AS section_count,
+        COUNT(DISTINCT CASE WHEN st."Status" = 'Active' THEN st."StudentID" END) AS student_count
+      FROM "Teacher" t
+      LEFT JOIN "SectionSubject" ss ON ss."TeacherID" = t."TeacherID"
+      LEFT JOIN "Student" st ON st."SectionID" = ss."SectionID"
+      GROUP BY t."TeacherID", t."Name", t."Email"
+      ORDER BY t."Name" ASC`
     );
     res.json(rows);
   })
@@ -510,47 +518,54 @@ apiRouter.get(
     const { sortBy, sortDir, search, courseId } = req.query as Record<string, string | undefined>;
 
     const sortMap: Record<string, string> = {
-      SectionName: 's.SectionName',
-      CourseName: 'c.CourseName',
+      SectionName: 's."SectionName"',
+      CourseName: 'c."CourseName"',
       student_count: 'student_count',
     };
-    const orderCol = sortMap[sortBy || 'SectionName'] || 's.SectionName';
+    const orderCol = sortMap[sortBy || 'SectionName'] || 's."SectionName"';
     const dir = sortDir === 'desc' ? 'DESC' : 'ASC';
 
     const conditions: string[] = ['1=1'];
     const args: Array<string | number> = [];
 
     if (user.role === 'teacher') {
-      conditions.push('EXISTS (SELECT 1 FROM SectionSubject ss2 WHERE ss2.SectionID = s.SectionID AND ss2.TeacherID = ?)');
+      conditions.push(
+        'EXISTS (SELECT 1 FROM "SectionSubject" ss2 WHERE ss2."SectionID" = s."SectionID" AND ss2."TeacherID" = ?)'
+      );
       args.push(user.id);
     }
     if (courseId && courseId !== 'all') {
-      conditions.push('s.CourseID = ?');
+      conditions.push('s."CourseID" = ?');
       args.push(Number(courseId));
     }
     if (search?.trim()) {
       const q = `%${search.trim().toLowerCase()}%`;
-      conditions.push('(lower(s.SectionName) LIKE ? OR lower(c.CourseName) LIKE ?)');
+      conditions.push('(lower(s."SectionName") LIKE ? OR lower(c."CourseName") LIKE ?)');
       args.push(q, q);
     }
 
+    const teacherNamesExpr =
+      getDbDriver() === 'postgres'
+        ? `STRING_AGG(DISTINCT t."Name", ',')`
+        : `GROUP_CONCAT(DISTINCT t."Name")`;
+
     const sql = `
       SELECT
-        s.SectionID,
-        s.CourseID,
-        s.SectionName,
-        c.CourseName,
-        GROUP_CONCAT(DISTINCT t.Name) AS teacher_names,
-        COUNT(DISTINCT CASE WHEN st.Status = 'Active' THEN st.StudentID END) AS student_count,
-        COUNT(DISTINCT ss.SectionSubjectID) AS subject_count
-      FROM Section s
-      JOIN Course c ON c.CourseID = s.CourseID
-      LEFT JOIN SectionSubject ss ON ss.SectionID = s.SectionID
-      LEFT JOIN Teacher t ON t.TeacherID = ss.TeacherID
-      LEFT JOIN Student st ON st.SectionID = s.SectionID
+        s."SectionID",
+        s."CourseID",
+        s."SectionName",
+        c."CourseName",
+        ${teacherNamesExpr} AS teacher_names,
+        COUNT(DISTINCT CASE WHEN st."Status" = 'Active' THEN st."StudentID" END) AS student_count,
+        COUNT(DISTINCT ss."SectionSubjectID") AS subject_count
+      FROM "Section" s
+      JOIN "Course" c ON c."CourseID" = s."CourseID"
+      LEFT JOIN "SectionSubject" ss ON ss."SectionID" = s."SectionID"
+      LEFT JOIN "Teacher" t ON t."TeacherID" = ss."TeacherID"
+      LEFT JOIN "Student" st ON st."SectionID" = s."SectionID"
       WHERE ${conditions.join(' AND ')}
-      GROUP BY s.SectionID, s.CourseID, s.SectionName, c.CourseName
-      ORDER BY ${orderCol} ${dir}, s.SectionID ASC
+      GROUP BY s."SectionID", s."CourseID", s."SectionName", c."CourseName"
+      ORDER BY ${orderCol} ${dir}, s."SectionID" ASC
     `;
     res.json(await db.query(sql, args));
   })
@@ -575,37 +590,36 @@ apiRouter.post(
     }
 
     const assignedTeacherId = user.role === 'teacher' ? user.id : Number(teacherId || 1);
-    const info = await db.execute('INSERT INTO Section (CourseID, SectionName) VALUES (?, ?)', [
-      Number(courseId),
-      sectionName.trim().toUpperCase(),
-    ]);
+    const info = await db.execute(
+      'INSERT INTO "Section" ("CourseID", "SectionName") VALUES (?, ?)',
+      [Number(courseId), sectionName.trim().toUpperCase()]
+    );
     const sectionId = info.insertId;
 
-    // Link subjects so the teacher handles this section via SectionSubject
     if (subjectId) {
       await db.execute(
-        'INSERT INTO SectionSubject (SectionID, SubjectID, TeacherID) VALUES (?, ?, ?)',
+        'INSERT INTO "SectionSubject" ("SectionID", "SubjectID", "TeacherID") VALUES (?, ?, ?)',
         [sectionId, Number(subjectId), assignedTeacherId]
       );
     } else {
       const mapped = await db.query<{ SubjectID: number }>(
-        'SELECT SubjectID FROM CourseSubject WHERE CourseID = ?',
+        'SELECT "SubjectID" FROM "CourseSubject" WHERE "CourseID" = ?',
         [Number(courseId)]
       );
       if (mapped.length > 0) {
         for (const m of mapped) {
           await db.execute(
-            'INSERT INTO SectionSubject (SectionID, SubjectID, TeacherID) VALUES (?, ?, ?)',
+            'INSERT INTO "SectionSubject" ("SectionID", "SubjectID", "TeacherID") VALUES (?, ?, ?)',
             [sectionId, m.SubjectID, assignedTeacherId]
           );
         }
       } else {
         const firstSub = await db.queryOne<{ SubjectID: number }>(
-          'SELECT SubjectID FROM Subject ORDER BY SubjectID ASC LIMIT 1'
+          'SELECT "SubjectID" FROM "Subject" ORDER BY "SubjectID" ASC LIMIT 1'
         );
         if (firstSub) {
           await db.execute(
-            'INSERT INTO SectionSubject (SectionID, SubjectID, TeacherID) VALUES (?, ?, ?)',
+            'INSERT INTO "SectionSubject" ("SectionID", "SubjectID", "TeacherID") VALUES (?, ?, ?)',
             [sectionId, firstSub.SubjectID, assignedTeacherId]
           );
         }
@@ -623,10 +637,10 @@ apiRouter.post(
     });
 
     const created = await db.queryOne(
-      `SELECT s.*, c.CourseName
-       FROM Section s
-       JOIN Course c ON c.CourseID = s.CourseID
-       WHERE s.SectionID = ?`,
+      `SELECT s.*, c."CourseName"
+       FROM "Section" s
+       JOIN "Course" c ON c."CourseID" = s."CourseID"
+       WHERE s."SectionID" = ?`,
       [sectionId]
     );
     res.status(201).json(created);
@@ -653,11 +667,10 @@ apiRouter.put(
       return;
     }
 
-    await db.execute('UPDATE Section SET SectionName = ?, CourseID = ? WHERE SectionID = ?', [
-      sectionName.trim().toUpperCase(),
-      Number(courseId),
-      sectionId,
-    ]);
+    await db.execute(
+      'UPDATE "Section" SET "SectionName" = ?, "CourseID" = ? WHERE "SectionID" = ?',
+      [sectionName.trim().toUpperCase(), Number(courseId), sectionId]
+    );
 
     await recordLog({
       teacherId: user.role === 'teacher' ? user.id : null,
@@ -669,7 +682,7 @@ apiRouter.put(
       status: user.role === 'admin' ? 'Approved' : reason?.trim() ? 'Pending' : 'Logged',
     });
 
-    res.json(await db.queryOne('SELECT * FROM Section WHERE SectionID = ?', [sectionId]));
+    res.json(await db.queryOne('SELECT * FROM "Section" WHERE "SectionID" = ?', [sectionId]));
   })
 );
 
@@ -691,7 +704,7 @@ apiRouter.delete(
     }
 
     const activeStu = await db.queryOne<{ c: number }>(
-      "SELECT COUNT(*) as c FROM Student WHERE SectionID = ? AND Status = 'Active'",
+      `SELECT COUNT(*) AS c FROM "Student" WHERE "SectionID" = ? AND "Status" = 'Active'`,
       [sectionId]
     );
     if ((activeStu?.c ?? 0) > 0) {
@@ -703,18 +716,18 @@ apiRouter.delete(
     }
 
     const stuRows = await db.query<{ StudentID: number }>(
-      'SELECT StudentID FROM Student WHERE SectionID = ?',
+      'SELECT "StudentID" FROM "Student" WHERE "SectionID" = ?',
       [sectionId]
     );
     if (stuRows.length > 0) {
       const stuIds = stuRows.map((r) => r.StudentID);
       const ph = stuIds.map(() => '?').join(',');
-      await db.execute(`DELETE FROM StudentScore WHERE StudentID IN (${ph})`, stuIds);
-      await db.execute(`DELETE FROM Attendance WHERE StudentID IN (${ph})`, stuIds);
-      await db.execute(`DELETE FROM Student WHERE SectionID = ?`, [sectionId]);
+      await db.execute(`DELETE FROM "StudentScore" WHERE "StudentID" IN (${ph})`, stuIds);
+      await db.execute(`DELETE FROM "Attendance" WHERE "StudentID" IN (${ph})`, stuIds);
+      await db.execute('DELETE FROM "Student" WHERE "SectionID" = ?', [sectionId]);
     }
-    await db.execute('DELETE FROM SectionSubject WHERE SectionID = ?', [sectionId]);
-    await db.execute('DELETE FROM Section WHERE SectionID = ?', [sectionId]);
+    await db.execute('DELETE FROM "SectionSubject" WHERE "SectionID" = ?', [sectionId]);
+    await db.execute('DELETE FROM "Section" WHERE "SectionID" = ?', [sectionId]);
 
     await recordLog({
       teacherId: user.role === 'teacher' ? user.id : null,
@@ -742,28 +755,28 @@ apiRouter.get(
     const args: Array<string | number> = [];
 
     if (user.role === 'teacher') {
-      conditions.push('ss.TeacherID = ?');
+      conditions.push('ss."TeacherID" = ?');
       args.push(user.id);
     }
     if (sectionId && sectionId !== 'all') {
-      conditions.push('ss.SectionID = ?');
+      conditions.push('ss."SectionID" = ?');
       args.push(Number(sectionId));
     }
 
     const rows = await db.query(
       `SELECT
         ss.*,
-        s.SectionName,
-        c.CourseName,
-        sub.SubjectName,
-        t.Name AS TeacherName
-      FROM SectionSubject ss
-      JOIN Section s ON s.SectionID = ss.SectionID
-      JOIN Course c ON c.CourseID = s.CourseID
-      JOIN Subject sub ON sub.SubjectID = ss.SubjectID
-      JOIN Teacher t ON t.TeacherID = ss.TeacherID
+        s."SectionName",
+        c."CourseName",
+        sub."SubjectName",
+        t."Name" AS "TeacherName"
+      FROM "SectionSubject" ss
+      JOIN "Section" s ON s."SectionID" = ss."SectionID"
+      JOIN "Course" c ON c."CourseID" = s."CourseID"
+      JOIN "Subject" sub ON sub."SubjectID" = ss."SubjectID"
+      JOIN "Teacher" t ON t."TeacherID" = ss."TeacherID"
       WHERE ${conditions.join(' AND ')}
-      ORDER BY s.SectionName ASC, sub.SubjectName ASC`,
+      ORDER BY s."SectionName" ASC, sub."SubjectName" ASC`,
       args
     );
     res.json(rows);
@@ -789,7 +802,7 @@ apiRouter.post(
 
     const assignedTeacher = user.role === 'teacher' ? user.id : Number(teacherId || user.id);
     const exists = await db.queryOne(
-      'SELECT SectionSubjectID FROM SectionSubject WHERE SectionID = ? AND SubjectID = ? AND TeacherID = ?',
+      'SELECT "SectionSubjectID" FROM "SectionSubject" WHERE "SectionID" = ? AND "SubjectID" = ? AND "TeacherID" = ?',
       [Number(sectionId), Number(subjectId), assignedTeacher]
     );
     if (exists) {
@@ -798,7 +811,7 @@ apiRouter.post(
     }
 
     const info = await db.execute(
-      'INSERT INTO SectionSubject (SectionID, SubjectID, TeacherID) VALUES (?, ?, ?)',
+      'INSERT INTO "SectionSubject" ("SectionID", "SubjectID", "TeacherID") VALUES (?, ?, ?)',
       [Number(sectionId), Number(subjectId), assignedTeacher]
     );
     await recordLog({
@@ -827,39 +840,39 @@ apiRouter.get(
     >;
 
     const sortMap: Record<string, string> = {
-      Name: 'st.Name',
-      StudentID: 'st.StudentID',
-      SectionName: 's.SectionName',
+      Name: 'st."Name"',
+      StudentID: 'st."StudentID"',
+      SectionName: 's."SectionName"',
       avg_percentage: 'avg_percentage',
       absences_count: 'absences_count',
     };
-    const orderCol = sortMap[sortBy || 'Name'] || 'st.Name';
+    const orderCol = sortMap[sortBy || 'Name'] || 'st."Name"';
     const dir = sortDir === 'desc' ? 'DESC' : 'ASC';
 
     const conditions: string[] = [];
     const args: Array<string | number> = [];
 
     if (status && status !== 'all') {
-      conditions.push('st.Status = ?');
+      conditions.push('st."Status" = ?');
       args.push(status);
     } else if (!status) {
-      conditions.push("st.Status = 'Active'");
+      conditions.push(`st."Status" = 'Active'`);
     }
 
     if (user.role === 'teacher') {
       conditions.push(
-        'EXISTS (SELECT 1 FROM SectionSubject ss WHERE ss.SectionID = st.SectionID AND ss.TeacherID = ?)'
+        'EXISTS (SELECT 1 FROM "SectionSubject" ss WHERE ss."SectionID" = st."SectionID" AND ss."TeacherID" = ?)'
       );
       args.push(user.id);
     }
     if (sectionId && sectionId !== 'all') {
-      conditions.push('st.SectionID = ?');
+      conditions.push('st."SectionID" = ?');
       args.push(Number(sectionId));
     }
     if (search?.trim()) {
       const q = `%${search.trim().toLowerCase()}%`;
       conditions.push(
-        "(lower(st.Name) LIKE ? OR lower(COALESCE(st.Email, '')) LIKE ? OR lower(s.SectionName) LIKE ?)"
+        `(lower(st."Name") LIKE ? OR lower(COALESCE(st."Email", '')) LIKE ? OR lower(s."SectionName") LIKE ?)`
       );
       args.push(q, q, q);
     }
@@ -867,25 +880,25 @@ apiRouter.get(
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
     const sql = `
       SELECT
-        st.StudentID,
-        st.SectionID,
-        st.Name,
-        st.Email,
-        st.Status,
-        s.SectionName,
-        c.CourseName,
-        COUNT(DISTINCT sc.ScoreID) AS score_count,
-        ROUND(AVG(CASE WHEN a.MaxScore > 0 THEN (sc.Score * 100.0 / a.MaxScore) END), 1) AS avg_percentage,
-        COUNT(DISTINCT CASE WHEN att.Status = 'Absent' THEN att.AttendanceID END) AS absences_count
-      FROM Student st
-      JOIN Section s ON s.SectionID = st.SectionID
-      JOIN Course c ON c.CourseID = s.CourseID
-      LEFT JOIN StudentScore sc ON sc.StudentID = st.StudentID
-      LEFT JOIN Assessment a ON a.AssessmentID = sc.AssessmentID
-      LEFT JOIN Attendance att ON att.StudentID = st.StudentID
+        st."StudentID",
+        st."SectionID",
+        st."Name",
+        st."Email",
+        st."Status",
+        s."SectionName",
+        c."CourseName",
+        COUNT(DISTINCT sc."ScoreID") AS score_count,
+        ROUND(CAST(AVG(CASE WHEN a."MaxScore" > 0 THEN (sc."Score" * 100.0 / a."MaxScore") END) AS NUMERIC), 1) AS avg_percentage,
+        COUNT(DISTINCT CASE WHEN att."Status" = 'Absent' THEN att."AttendanceID" END) AS absences_count
+      FROM "Student" st
+      JOIN "Section" s ON s."SectionID" = st."SectionID"
+      JOIN "Course" c ON c."CourseID" = s."CourseID"
+      LEFT JOIN "StudentScore" sc ON sc."StudentID" = st."StudentID"
+      LEFT JOIN "Assessment" a ON a."AssessmentID" = sc."AssessmentID"
+      LEFT JOIN "Attendance" att ON att."StudentID" = st."StudentID"
       ${whereClause}
-      GROUP BY st.StudentID, st.SectionID, st.Name, st.Email, st.Status, s.SectionName, c.CourseName
-      ORDER BY ${orderCol} ${dir}, st.StudentID ASC
+      GROUP BY st."StudentID", st."SectionID", st."Name", st."Email", st."Status", s."SectionName", c."CourseName"
+      ORDER BY ${orderCol} ${dir}, st."StudentID" ASC
     `;
     res.json(await db.query(sql, args));
   })
@@ -915,7 +928,7 @@ apiRouter.post(
 
     try {
       const info = await db.execute(
-        "INSERT INTO Student (SectionID, Name, Email, Status) VALUES (?, ?, ?, 'Active')",
+        `INSERT INTO "Student" ("SectionID", "Name", "Email", "Status") VALUES (?, ?, ?, 'Active')`,
         [Number(sectionId), name.trim(), cleanEmail]
       );
 
@@ -929,7 +942,9 @@ apiRouter.post(
         status: user.role === 'admin' ? 'Approved' : 'Pending',
       });
 
-      res.status(201).json(await db.queryOne('SELECT * FROM Student WHERE StudentID = ?', [info.insertId]));
+      res
+        .status(201)
+        .json(await db.queryOne('SELECT * FROM "Student" WHERE "StudentID" = ?', [info.insertId]));
     } catch {
       res.status(409).json({ error: 'A student with this email already exists.' });
     }
@@ -944,7 +959,7 @@ apiRouter.put(
     const studentId = Number(req.params.id);
 
     const existing = await db.queryOne<{ StudentID: number; SectionID: number }>(
-      'SELECT StudentID, SectionID FROM Student WHERE StudentID = ?',
+      'SELECT "StudentID", "SectionID" FROM "Student" WHERE "StudentID" = ?',
       [studentId]
     );
     if (!existing) {
@@ -970,7 +985,7 @@ apiRouter.put(
     const cleanEmail = email?.trim() ? email.trim().toLowerCase() : null;
     try {
       await db.execute(
-        'UPDATE Student SET Name = ?, Email = ?, SectionID = ?, Status = ? WHERE StudentID = ?',
+        'UPDATE "Student" SET "Name" = ?, "Email" = ?, "SectionID" = ?, "Status" = ? WHERE "StudentID" = ?',
         [name.trim(), cleanEmail, Number(sectionId), status?.trim() || 'Active', studentId]
       );
     } catch {
@@ -988,7 +1003,7 @@ apiRouter.put(
       status: user.role === 'admin' ? 'Approved' : reason?.trim() ? 'Pending' : 'Logged',
     });
 
-    res.json(await db.queryOne('SELECT * FROM Student WHERE StudentID = ?', [studentId]));
+    res.json(await db.queryOne('SELECT * FROM "Student" WHERE "StudentID" = ?', [studentId]));
   })
 );
 
@@ -1000,7 +1015,7 @@ apiRouter.delete(
     const studentId = Number(req.params.id);
 
     const existing = await db.queryOne<{ StudentID: number; SectionID: number }>(
-      'SELECT StudentID, SectionID FROM Student WHERE StudentID = ?',
+      'SELECT "StudentID", "SectionID" FROM "Student" WHERE "StudentID" = ?',
       [studentId]
     );
     if (!existing) {
@@ -1017,7 +1032,9 @@ apiRouter.delete(
       return;
     }
 
-    await db.execute("UPDATE Student SET Status = 'Archived' WHERE StudentID = ?", [studentId]);
+    await db.execute(`UPDATE "Student" SET "Status" = 'Archived' WHERE "StudentID" = ?`, [
+      studentId,
+    ]);
 
     await recordLog({
       teacherId: user.role === 'teacher' ? user.id : null,
@@ -1047,30 +1064,30 @@ apiRouter.get(
 
     if (user.role === 'teacher') {
       conditions.push(
-        'EXISTS (SELECT 1 FROM SectionSubject ss WHERE ss.SubjectID = a.SubjectID AND ss.TeacherID = ?)'
+        'EXISTS (SELECT 1 FROM "SectionSubject" ss WHERE ss."SubjectID" = a."SubjectID" AND ss."TeacherID" = ?)'
       );
       args.push(user.id);
     }
     if (subjectId && subjectId !== 'all') {
-      conditions.push('a.SubjectID = ?');
+      conditions.push('a."SubjectID" = ?');
       args.push(Number(subjectId));
     }
 
     const rows = await db.query(
       `SELECT
-        a.AssessmentID,
-        a.SubjectID,
-        a.Title,
-        a.MaxScore,
-        a.AssessmentType,
-        sub.SubjectName,
-        COUNT(sc.ScoreID) AS graded_count
-      FROM Assessment a
-      JOIN Subject sub ON sub.SubjectID = a.SubjectID
-      LEFT JOIN StudentScore sc ON sc.AssessmentID = a.AssessmentID
+        a."AssessmentID",
+        a."SubjectID",
+        a."Title",
+        a."MaxScore",
+        a."AssessmentType",
+        sub."SubjectName",
+        COUNT(sc."ScoreID") AS graded_count
+      FROM "Assessment" a
+      JOIN "Subject" sub ON sub."SubjectID" = a."SubjectID"
+      LEFT JOIN "StudentScore" sc ON sc."AssessmentID" = a."AssessmentID"
       WHERE ${conditions.join(' AND ')}
-      GROUP BY a.AssessmentID, a.SubjectID, a.Title, a.MaxScore, a.AssessmentType, sub.SubjectName
-      ORDER BY sub.SubjectName ASC, a.AssessmentID DESC`,
+      GROUP BY a."AssessmentID", a."SubjectID", a."Title", a."MaxScore", a."AssessmentType", sub."SubjectName"
+      ORDER BY sub."SubjectName" ASC, a."AssessmentID" DESC`,
       args
     );
     res.json(rows);
@@ -1097,7 +1114,7 @@ apiRouter.post(
 
     if (user.role === 'teacher') {
       const teaches = await db.queryOne(
-        'SELECT SectionSubjectID FROM SectionSubject WHERE SubjectID = ? AND TeacherID = ? LIMIT 1',
+        'SELECT "SectionSubjectID" FROM "SectionSubject" WHERE "SubjectID" = ? AND "TeacherID" = ? LIMIT 1',
         [Number(subjectId), user.id]
       );
       if (!teaches) {
@@ -1107,7 +1124,7 @@ apiRouter.post(
     }
 
     const info = await db.execute(
-      'INSERT INTO Assessment (SubjectID, Title, MaxScore, AssessmentType) VALUES (?, ?, ?, ?)',
+      'INSERT INTO "Assessment" ("SubjectID", "Title", "MaxScore", "AssessmentType") VALUES (?, ?, ?, ?)',
       [Number(subjectId), title.trim(), Number(maxScore), assessmentType.trim()]
     );
 
@@ -1122,7 +1139,7 @@ apiRouter.post(
     });
 
     res.status(201).json(
-      await db.queryOne('SELECT * FROM Assessment WHERE AssessmentID = ?', [info.insertId])
+      await db.queryOne('SELECT * FROM "Assessment" WHERE "AssessmentID" = ?', [info.insertId])
     );
   })
 );
@@ -1138,70 +1155,70 @@ apiRouter.get(
     >;
 
     const sortMap: Record<string, string> = {
-      StudentName: 'st.Name',
-      SubjectName: 'sub.SubjectName',
-      AssessmentTitle: 'a.Title',
-      Score: 'sc.Score',
-      percentage: '(sc.Score * 1.0 / a.MaxScore)',
+      StudentName: 'st."Name"',
+      SubjectName: 'sub."SubjectName"',
+      AssessmentTitle: 'a."Title"',
+      Score: 'sc."Score"',
+      percentage: '(sc."Score" * 1.0 / a."MaxScore")',
     };
-    const orderCol = sortMap[sortBy || 'StudentName'] || 'st.Name';
+    const orderCol = sortMap[sortBy || 'StudentName'] || 'st."Name"';
     const dir = sortDir === 'desc' ? 'DESC' : 'ASC';
 
-    const conditions = ["st.Status = 'Active'"];
+    const conditions = [`st."Status" = 'Active'`];
     const args: Array<string | number> = [];
 
     if (user.role === 'teacher') {
       conditions.push(
-        'EXISTS (SELECT 1 FROM SectionSubject ss WHERE ss.SectionID = st.SectionID AND ss.TeacherID = ?)'
+        'EXISTS (SELECT 1 FROM "SectionSubject" ss WHERE ss."SectionID" = st."SectionID" AND ss."TeacherID" = ?)'
       );
       args.push(user.id);
     }
     if (sectionId && sectionId !== 'all') {
-      conditions.push('st.SectionID = ?');
+      conditions.push('st."SectionID" = ?');
       args.push(Number(sectionId));
     }
     if (studentId && studentId !== 'all') {
-      conditions.push('sc.StudentID = ?');
+      conditions.push('sc."StudentID" = ?');
       args.push(Number(studentId));
     }
     if (subjectId && subjectId !== 'all') {
-      conditions.push('a.SubjectID = ?');
+      conditions.push('a."SubjectID" = ?');
       args.push(Number(subjectId));
     }
     if (assessmentId && assessmentId !== 'all') {
-      conditions.push('sc.AssessmentID = ?');
+      conditions.push('sc."AssessmentID" = ?');
       args.push(Number(assessmentId));
     }
     if (search?.trim()) {
       const q = `%${search.trim().toLowerCase()}%`;
       conditions.push(
-        "(lower(st.Name) LIKE ? OR lower(sub.SubjectName) LIKE ? OR lower(a.Title) LIKE ? OR lower(COALESCE(sc.Remarks, '')) LIKE ?)"
+        `(lower(st."Name") LIKE ? OR lower(sub."SubjectName") LIKE ? OR lower(a."Title") LIKE ? OR lower(COALESCE(sc."Remarks", '')) LIKE ?)`
       );
       args.push(q, q, q, q);
     }
 
     const sql = `
       SELECT
-        sc.ScoreID,
-        sc.AssessmentID,
-        sc.StudentID,
-        sc.Score,
-        sc.Remarks,
-        st.Name AS StudentName,
-        st.SectionID,
-        s.SectionName,
-        a.SubjectID,
-        sub.SubjectName,
-        a.Title AS AssessmentTitle,
-        a.AssessmentType,
-        a.MaxScore
-      FROM StudentScore sc
-      JOIN Student st ON st.StudentID = sc.StudentID
-      JOIN Section s ON s.SectionID = st.SectionID
-      JOIN Assessment a ON a.AssessmentID = sc.AssessmentID
-      JOIN Subject sub ON sub.SubjectID = a.SubjectID
+        sc."ScoreID",
+        sc."AssessmentID",
+        sc."StudentID",
+        sc."Score",
+        sc."Remarks",
+        st."Name" AS "StudentName",
+        st."SectionID",
+        s."SectionName",
+        a."SubjectID",
+        sub."SubjectName",
+        a."Title" AS "AssessmentTitle",
+        a."AssessmentType",
+        a."MaxScore"
+      FROM "StudentScore" sc
+      JOIN "Student" st ON st."StudentID" = sc."StudentID"
+      JOIN "Section" s ON s."SectionID" = st."SectionID"
+      JOIN "Assessment" a ON a."AssessmentID" = sc."AssessmentID"
+      JOIN "Subject" sub ON sub."SubjectID" = a."SubjectID"
       WHERE ${conditions.join(' AND ')}
-      ORDER BY ${orderCol} ${dir}, sc.ScoreID ASC
+      ORDER BY ${orderCol} ${dir}, sc."ScoreID" ASC
     `;
     res.json(await db.query(sql, args));
   })
@@ -1226,7 +1243,7 @@ apiRouter.post(
     }
 
     const st = await db.queryOne<{ StudentID: number; SectionID: number }>(
-      "SELECT StudentID, SectionID FROM Student WHERE StudentID = ? AND Status = 'Active'",
+      `SELECT "StudentID", "SectionID" FROM "Student" WHERE "StudentID" = ? AND "Status" = 'Active'`,
       [Number(studentId)]
     );
     if (!st) {
@@ -1236,7 +1253,7 @@ apiRouter.post(
     if (!(await verifySectionAccess(st.SectionID, user, res))) return;
 
     const assessment = await db.queryOne<{ AssessmentID: number; Title: string; MaxScore: number }>(
-      'SELECT AssessmentID, Title, MaxScore FROM Assessment WHERE AssessmentID = ?',
+      'SELECT "AssessmentID", "Title", "MaxScore" FROM "Assessment" WHERE "AssessmentID" = ?',
       [Number(assessmentId)]
     );
     if (!assessment) {
@@ -1245,7 +1262,7 @@ apiRouter.post(
     }
 
     const existingScore = await db.queryOne<{ ScoreID: number }>(
-      'SELECT ScoreID FROM StudentScore WHERE AssessmentID = ? AND StudentID = ?',
+      'SELECT "ScoreID" FROM "StudentScore" WHERE "AssessmentID" = ? AND "StudentID" = ?',
       [Number(assessmentId), Number(studentId)]
     );
 
@@ -1256,7 +1273,7 @@ apiRouter.post(
         });
         return;
       }
-      await db.execute('UPDATE StudentScore SET Score = ?, Remarks = ? WHERE ScoreID = ?', [
+      await db.execute('UPDATE "StudentScore" SET "Score" = ?, "Remarks" = ? WHERE "ScoreID" = ?', [
         Number(score),
         remarks?.trim() || null,
         existingScore.ScoreID,
@@ -1271,13 +1288,15 @@ apiRouter.post(
         status: user.role === 'admin' ? 'Approved' : 'Pending',
       });
       res.json(
-        await db.queryOne('SELECT * FROM StudentScore WHERE ScoreID = ?', [existingScore.ScoreID])
+        await db.queryOne('SELECT * FROM "StudentScore" WHERE "ScoreID" = ?', [
+          existingScore.ScoreID,
+        ])
       );
       return;
     }
 
     const info = await db.execute(
-      'INSERT INTO StudentScore (AssessmentID, StudentID, Score, Remarks) VALUES (?, ?, ?, ?)',
+      'INSERT INTO "StudentScore" ("AssessmentID", "StudentID", "Score", "Remarks") VALUES (?, ?, ?, ?)',
       [Number(assessmentId), Number(studentId), Number(score), remarks?.trim() || null]
     );
     await recordLog({
@@ -1289,7 +1308,9 @@ apiRouter.post(
       affectedRecordId: info.insertId,
       status: user.role === 'admin' ? 'Approved' : 'Pending',
     });
-    res.status(201).json(await db.queryOne('SELECT * FROM StudentScore WHERE ScoreID = ?', [info.insertId]));
+    res
+      .status(201)
+      .json(await db.queryOne('SELECT * FROM "StudentScore" WHERE "ScoreID" = ?', [info.insertId]));
   })
 );
 
@@ -1306,10 +1327,10 @@ apiRouter.put(
     };
 
     const existing = await db.queryOne<{ ScoreID: number; StudentID: number; SectionID: number }>(
-      `SELECT sc.ScoreID, sc.StudentID, st.SectionID
-       FROM StudentScore sc
-       JOIN Student st ON st.StudentID = sc.StudentID
-       WHERE sc.ScoreID = ?`,
+      `SELECT sc."ScoreID", sc."StudentID", st."SectionID"
+       FROM "StudentScore" sc
+       JOIN "Student" st ON st."StudentID" = sc."StudentID"
+       WHERE sc."ScoreID" = ?`,
       [scoreId]
     );
     if (!existing) {
@@ -1329,7 +1350,7 @@ apiRouter.put(
       return;
     }
 
-    await db.execute('UPDATE StudentScore SET Score = ?, Remarks = ? WHERE ScoreID = ?', [
+    await db.execute('UPDATE "StudentScore" SET "Score" = ?, "Remarks" = ? WHERE "ScoreID" = ?', [
       Number(score),
       remarks?.trim() || null,
       scoreId,
@@ -1345,7 +1366,7 @@ apiRouter.put(
       status: user.role === 'admin' ? 'Approved' : 'Pending',
     });
 
-    res.json(await db.queryOne('SELECT * FROM StudentScore WHERE ScoreID = ?', [scoreId]));
+    res.json(await db.queryOne('SELECT * FROM "StudentScore" WHERE "ScoreID" = ?', [scoreId]));
   })
 );
 
@@ -1357,10 +1378,10 @@ apiRouter.delete(
     const scoreId = Number(req.params.id);
 
     const existing = await db.queryOne<{ ScoreID: number; SectionID: number }>(
-      `SELECT sc.ScoreID, st.SectionID
-       FROM StudentScore sc
-       JOIN Student st ON st.StudentID = sc.StudentID
-       WHERE sc.ScoreID = ?`,
+      `SELECT sc."ScoreID", st."SectionID"
+       FROM "StudentScore" sc
+       JOIN "Student" st ON st."StudentID" = sc."StudentID"
+       WHERE sc."ScoreID" = ?`,
       [scoreId]
     );
     if (!existing) {
@@ -1377,7 +1398,7 @@ apiRouter.delete(
       return;
     }
 
-    await db.execute('DELETE FROM StudentScore WHERE ScoreID = ?', [scoreId]);
+    await db.execute('DELETE FROM "StudentScore" WHERE "ScoreID" = ?', [scoreId]);
 
     await recordLog({
       teacherId: user.role === 'teacher' ? user.id : null,
@@ -1413,19 +1434,19 @@ apiRouter.get(
     const targetDate = date || new Date().toISOString().slice(0, 10);
     const rows = await db.query(
       `SELECT
-        att.AttendanceID,
-        st.StudentID,
-        ? AS SubjectID,
-        ? AS Date,
-        COALESCE(att.Status, 'Present') AS Status,
-        st.Name AS StudentName
-      FROM Student st
-      LEFT JOIN Attendance att
-        ON att.StudentID = st.StudentID
-        AND att.SubjectID = ?
-        AND att.Date = ?
-      WHERE st.SectionID = ? AND st.Status = 'Active'
-      ORDER BY st.Name ASC`,
+        att."AttendanceID",
+        st."StudentID",
+        CAST(? AS INTEGER) AS "SubjectID",
+        CAST(? AS TEXT) AS "Date",
+        COALESCE(att."Status", 'Present') AS "Status",
+        st."Name" AS "StudentName"
+      FROM "Student" st
+      LEFT JOIN "Attendance" att
+        ON att."StudentID" = st."StudentID"
+        AND att."SubjectID" = ?
+        AND att."Date" = ?
+      WHERE st."SectionID" = ? AND st."Status" = 'Active'
+      ORDER BY st."Name" ASC`,
       [Number(subjectId), targetDate, Number(subjectId), targetDate, Number(sectionId)]
     );
     res.json(rows);
@@ -1453,17 +1474,17 @@ apiRouter.post(
     for (const r of records) {
       if (!['Present', 'Absent', 'Late', 'Excused'].includes(r.status)) continue;
       const existing = await db.queryOne<{ AttendanceID: number }>(
-        'SELECT AttendanceID FROM Attendance WHERE StudentID = ? AND SubjectID = ? AND Date = ?',
+        'SELECT "AttendanceID" FROM "Attendance" WHERE "StudentID" = ? AND "SubjectID" = ? AND "Date" = ?',
         [Number(r.studentId), Number(subjectId), date]
       );
       if (existing) {
-        await db.execute('UPDATE Attendance SET Status = ? WHERE AttendanceID = ?', [
+        await db.execute('UPDATE "Attendance" SET "Status" = ? WHERE "AttendanceID" = ?', [
           r.status,
           existing.AttendanceID,
         ]);
       } else {
         await db.execute(
-          'INSERT INTO Attendance (StudentID, SubjectID, Date, Status) VALUES (?, ?, ?, ?)',
+          'INSERT INTO "Attendance" ("StudentID", "SubjectID", "Date", "Status") VALUES (?, ?, ?, ?)',
           [Number(r.studentId), Number(subjectId), date, r.status]
         );
       }
@@ -1498,49 +1519,49 @@ apiRouter.get(
     const args: Array<string | number> = [];
 
     if (user.role === 'teacher') {
-      conditions.push('l.TeacherID = ?');
+      conditions.push('l."TeacherID" = ?');
       args.push(user.id);
     }
     if (status && status !== 'all') {
-      conditions.push('l.Status = ?');
+      conditions.push('l."Status" = ?');
       args.push(status);
     }
     if (actionType && actionType !== 'all') {
-      conditions.push('l.ActionType = ?');
+      conditions.push('l."ActionType" = ?');
       args.push(actionType);
     }
     if (affectedTable && affectedTable !== 'all') {
-      conditions.push('l.AffectedTable = ?');
+      conditions.push('l."AffectedTable" = ?');
       args.push(affectedTable);
     }
     if (search?.trim()) {
       const q = `%${search.trim().toLowerCase()}%`;
       conditions.push(
-        "(lower(l.Reason) LIKE ? OR lower(l.AffectedTable) LIKE ? OR lower(COALESCE(t.Name, '')) LIKE ?)"
+        `(lower(l."Reason") LIKE ? OR lower(l."AffectedTable") LIKE ? OR lower(COALESCE(t."Name", '')) LIKE ?)`
       );
       args.push(q, q, q);
     }
 
     const sortMap: Record<string, string> = {
-      Timestamp: 'l.Timestamp',
-      Status: 'l.Status',
-      ActionType: 'l.ActionType',
-      AffectedTable: 'l.AffectedTable',
-      LogID: 'l.LogID',
+      Timestamp: 'l."Timestamp"',
+      Status: 'l."Status"',
+      ActionType: 'l."ActionType"',
+      AffectedTable: 'l."AffectedTable"',
+      LogID: 'l."LogID"',
     };
-    const orderCol = sortMap[sortBy || 'Timestamp'] || 'l.Timestamp';
+    const orderCol = sortMap[sortBy || 'Timestamp'] || 'l."Timestamp"';
     const dir = sortDir === 'asc' ? 'ASC' : 'DESC';
 
     const sql = `
       SELECT
         l.*,
-        t.Name AS TeacherName,
-        a.Name AS AdminName
-      FROM Log l
-      LEFT JOIN Teacher t ON t.TeacherID = l.TeacherID
-      LEFT JOIN Admin a ON a.AdminID = l.AdminID
+        t."Name" AS "TeacherName",
+        a."Name" AS "AdminName"
+      FROM "Log" l
+      LEFT JOIN "Teacher" t ON t."TeacherID" = l."TeacherID"
+      LEFT JOIN "Admin" a ON a."AdminID" = l."AdminID"
       WHERE ${conditions.join(' AND ')}
-      ORDER BY ${orderCol} ${dir}, l.LogID ${dir}
+      ORDER BY ${orderCol} ${dir}, l."LogID" ${dir}
     `;
     res.json(await db.query(sql, args));
   })
@@ -1565,7 +1586,7 @@ apiRouter.post(
       AffectedTable: string;
       AffectedRecordID: number;
       Status: string;
-    }>('SELECT * FROM Log WHERE LogID = ?', [logId]);
+    }>('SELECT * FROM "Log" WHERE "LogID" = ?', [logId]);
 
     if (!log) {
       res.status(404).json({ error: 'Log entry not found.' });
@@ -1577,33 +1598,33 @@ apiRouter.post(
     }
 
     if (decision === 'Approved' && log.ActionType === 'DELETE' && log.AffectedTable === 'Student') {
-      await db.execute("UPDATE Student SET Status = 'Deleted' WHERE StudentID = ?", [
+      await db.execute(`UPDATE "Student" SET "Status" = 'Deleted' WHERE "StudentID" = ?`, [
         log.AffectedRecordID,
       ]);
     } else if (decision === 'Rejected') {
       if (log.ActionType === 'DELETE' && log.AffectedTable === 'Student') {
-        await db.execute("UPDATE Student SET Status = 'Active' WHERE StudentID = ?", [
+        await db.execute(`UPDATE "Student" SET "Status" = 'Active' WHERE "StudentID" = ?`, [
           log.AffectedRecordID,
         ]);
       } else if (log.ActionType === 'ADD' && log.AffectedTable === 'Student') {
-        await db.execute("UPDATE Student SET Status = 'Archived' WHERE StudentID = ?", [
+        await db.execute(`UPDATE "Student" SET "Status" = 'Archived' WHERE "StudentID" = ?`, [
           log.AffectedRecordID,
         ]);
       }
     }
 
-    await db.execute('UPDATE Log SET AdminID = ?, Status = ? WHERE LogID = ?', [
+    await db.execute('UPDATE "Log" SET "AdminID" = ?, "Status" = ? WHERE "LogID" = ?', [
       admin.id,
       decision,
       logId,
     ]);
 
     const updated = await db.queryOne(
-      `SELECT l.*, t.Name AS TeacherName, a.Name AS AdminName
-       FROM Log l
-       LEFT JOIN Teacher t ON t.TeacherID = l.TeacherID
-       LEFT JOIN Admin a ON a.AdminID = l.AdminID
-       WHERE l.LogID = ?`,
+      `SELECT l.*, t."Name" AS "TeacherName", a."Name" AS "AdminName"
+       FROM "Log" l
+       LEFT JOIN "Teacher" t ON t."TeacherID" = l."TeacherID"
+       LEFT JOIN "Admin" a ON a."AdminID" = l."AdminID"
+       WHERE l."LogID" = ?`,
       [logId]
     );
     res.json(updated);
@@ -1614,20 +1635,25 @@ apiRouter.get(
   '/logs/maintenance',
   requireAdmin,
   asyncRoute(async (_req, res) => {
-    const totalLogs = (await db.queryOne<{ c: number }>('SELECT COUNT(*) as c FROM Log'))?.c ?? 0;
+    const totalLogs = (await db.queryOne<{ c: number }>('SELECT COUNT(*) AS c FROM "Log"'))?.c ?? 0;
     const pendingCount =
       (
-        await db.queryOne<{ c: number }>("SELECT COUNT(*) as c FROM Log WHERE Status = 'Pending'")
+        await db.queryOne<{ c: number }>(
+          `SELECT COUNT(*) AS c FROM "Log" WHERE "Status" = 'Pending'`
+        )
       )?.c ?? 0;
     const resolvedCount =
       (
         await db.queryOne<{ c: number }>(
-          "SELECT COUNT(*) as c FROM Log WHERE Status IN ('Approved', 'Rejected')"
+          `SELECT COUNT(*) AS c FROM "Log" WHERE "Status" IN ('Approved', 'Rejected')`
         )
       )?.c ?? 0;
     const systemEventCount =
-      (await db.queryOne<{ c: number }>("SELECT COUNT(*) as c FROM Log WHERE Status = 'Logged'"))
-        ?.c ?? 0;
+      (
+        await db.queryOne<{ c: number }>(
+          `SELECT COUNT(*) AS c FROM "Log" WHERE "Status" = 'Logged'`
+        )
+      )?.c ?? 0;
 
     res.json({
       totalLogs,
@@ -1657,18 +1683,18 @@ apiRouter.post(
 
     let deletedCount = 0;
     if (action === 'prune_system_events') {
-      const result = await db.execute("DELETE FROM Log WHERE Status = 'Logged'");
+      const result = await db.execute(`DELETE FROM "Log" WHERE "Status" = 'Logged'`);
       deletedCount = result.affectedRows;
     } else if (action === 'prune_resolved') {
       const keep = Math.max(0, Number(keepCount ?? 10));
       const nonPending = await db.query<{ LogID: number }>(
-        "SELECT LogID FROM Log WHERE Status != 'Pending' ORDER BY Timestamp DESC, LogID DESC"
+        `SELECT "LogID" FROM "Log" WHERE "Status" != 'Pending' ORDER BY "Timestamp" DESC, "LogID" DESC`
       );
       const idsToDelete = nonPending.slice(keep).map((r) => r.LogID);
       if (idsToDelete.length > 0) {
         const placeholders = idsToDelete.map(() => '?').join(',');
         const result = await db.execute(
-          `DELETE FROM Log WHERE LogID IN (${placeholders})`,
+          `DELETE FROM "Log" WHERE "LogID" IN (${placeholders})`,
           idsToDelete
         );
         deletedCount = result.affectedRows;
@@ -1853,7 +1879,7 @@ apiRouter.get(
     }> = [];
 
     for (const tableName of SCHEMA_TABLES) {
-      const row = await db.queryOne<{ c: number }>(`SELECT COUNT(*) AS c FROM ${tableName}`);
+      const row = await db.queryOne<{ c: number }>(`SELECT COUNT(*) AS c FROM "${tableName}"`);
       tables.push({
         name: tableName,
         rowCount: Number(row?.c ?? 0),
@@ -1863,11 +1889,11 @@ apiRouter.get(
     }
 
     const recentChanges = await db.query(
-      `SELECT l.*, t.Name AS TeacherName, a.Name AS AdminName
-       FROM Log l
-       LEFT JOIN Teacher t ON t.TeacherID = l.TeacherID
-       LEFT JOIN Admin a ON a.AdminID = l.AdminID
-       ORDER BY l.LogID DESC
+      `SELECT l.*, t."Name" AS "TeacherName", a."Name" AS "AdminName"
+       FROM "Log" l
+       LEFT JOIN "Teacher" t ON t."TeacherID" = l."TeacherID"
+       LEFT JOIN "Admin" a ON a."AdminID" = l."AdminID"
+       ORDER BY l."LogID" DESC
        LIMIT 25`
     );
 
@@ -1892,7 +1918,7 @@ apiRouter.get(
     const meta = DB_TABLE_META[table];
     const orderCol = meta.primaryKeys[0];
     const rows = await db.query<Record<string, unknown>>(
-      `SELECT * FROM ${table} ORDER BY ${orderCol} DESC LIMIT 200`
+      `SELECT * FROM "${table}" ORDER BY "${orderCol}" DESC LIMIT 200`
     );
     res.json({
       table,
@@ -1940,9 +1966,10 @@ apiRouter.post(
       return;
     }
 
+    const quotedCols = insertCols.map((c) => `"${c}"`).join(', ');
     const placeholders = insertCols.map(() => '?').join(', ');
     const info = await db.execute(
-      `INSERT INTO ${table} (${insertCols.join(', ')}) VALUES (${placeholders})`,
+      `INSERT INTO "${table}" (${quotedCols}) VALUES (${placeholders})`,
       insertVals
     );
 
@@ -1980,7 +2007,7 @@ apiRouter.put(
         res.status(400).json({ error: `Primary key ${pk} is required.` });
         return;
       }
-      whereClauses.push(`${pk} = ?`);
+      whereClauses.push(`"${pk}" = ?`);
       whereVals.push(Number(body[pk]));
     }
 
@@ -1997,7 +2024,7 @@ apiRouter.put(
       if (col.secret && typeof val === 'string') {
         val = hashPassword(val);
       }
-      setClauses.push(`${col.name} = ?`);
+      setClauses.push(`"${col.name}" = ?`);
       setVals.push(val);
     }
 
@@ -2007,7 +2034,7 @@ apiRouter.put(
     }
 
     const result = await db.execute(
-      `UPDATE ${table} SET ${setClauses.join(', ')} WHERE ${whereClauses.join(' AND ')}`,
+      `UPDATE "${table}" SET ${setClauses.join(', ')} WHERE ${whereClauses.join(' AND ')}`,
       [...setVals, ...whereVals]
     );
 
@@ -2044,12 +2071,12 @@ apiRouter.delete(
         res.status(400).json({ error: `Primary key ${pk} is required.` });
         return;
       }
-      whereClauses.push(`${pk} = ?`);
+      whereClauses.push(`"${pk}" = ?`);
       whereVals.push(Number(body[pk]));
     }
 
     const result = await db.execute(
-      `DELETE FROM ${table} WHERE ${whereClauses.join(' AND ')}`,
+      `DELETE FROM "${table}" WHERE ${whereClauses.join(' AND ')}`,
       whereVals
     );
 
@@ -2085,7 +2112,7 @@ apiRouter.post(
     }
 
     const firstWord = trimmed.split(/\s+/)[0].toUpperCase();
-    const isReadQuery = ['SELECT', 'SHOW', 'DESCRIBE', 'DESC', 'EXPLAIN', 'PRAGMA'].includes(
+    const isReadQuery = ['SELECT', 'WITH', 'SHOW', 'DESCRIBE', 'DESC', 'EXPLAIN', 'PRAGMA'].includes(
       firstWord
     );
 
@@ -2133,7 +2160,7 @@ apiRouter.post(
       ? req.headers['x-setup-secret'].trim()
       : '';
     const hasSetupSecret = Boolean(setupSecret && headerSecret && headerSecret === setupSecret);
-    const adminCountRow = await db.queryOne<{ c: number }>('SELECT COUNT(*) as c FROM Admin');
+    const adminCountRow = await db.queryOne<{ c: number }>('SELECT COUNT(*) AS c FROM "Admin"');
     const hasNoAdmins = Number(adminCountRow?.c ?? 0) === 0;
 
     if (caller?.role === 'teacher' && !hasSetupSecret && !hasNoAdmins) {
@@ -2153,11 +2180,10 @@ apiRouter.post(
       includeAdmins?: boolean;
     };
     const clearMode = mode === 'reseed' ? 'reseed' : 'academic';
-    // Clear Admin table too when bootstrapping via setup secret / zero admins, or when explicitly requested
     const clearAdmins =
       Boolean(includeAdmins) || (clearMode === 'reseed' && (hasSetupSecret || hasNoAdmins));
 
-    // Reverse topological order to respect all foreign key constraints without needing FK disable
+    // Reverse topological order to respect all foreign key constraints
     const tablesToClear: SchemaTableName[] = [
       'Log',
       'Attendance',
@@ -2174,25 +2200,23 @@ apiRouter.post(
     ];
 
     for (const tbl of tablesToClear) {
-      await db.execute(`DELETE FROM ${tbl}`);
+      await db.execute(`DELETE FROM "${tbl}"`);
     }
 
     if (getDbDriver() === 'sqlite') {
       if (clearAdmins) {
         await db.execute('DELETE FROM sqlite_sequence');
       } else {
-        await db.execute("DELETE FROM sqlite_sequence WHERE name != 'Admin'");
+        await db.execute(`DELETE FROM sqlite_sequence WHERE name != 'Admin'`);
       }
     } else {
-      for (const tbl of tablesToClear) {
-        await db.execute(`ALTER TABLE ${tbl} AUTO_INCREMENT = 1`);
-      }
+      await resetPostgresSequences(tablesToClear);
     }
 
     if (clearMode === 'reseed') {
       await seedIfEmpty();
       const firstAdmin = await db.queryOne<{ AdminID: number }>(
-        'SELECT AdminID FROM Admin ORDER BY AdminID ASC LIMIT 1'
+        'SELECT "AdminID" FROM "Admin" ORDER BY "AdminID" ASC LIMIT 1'
       );
       await recordLog({
         adminId: caller?.role === 'admin' && !clearAdmins ? caller.id : firstAdmin?.AdminID ?? null,

@@ -25,15 +25,15 @@ interface DatabaseControlViewProps {
 const SQL_PRESETS = [
   {
     label: 'Active Students',
-    sql: "SELECT StudentID, SectionID, Name, Email, Status FROM Student ORDER BY StudentID DESC LIMIT 50",
+    sql: 'SELECT "StudentID", "SectionID", "Name", "Email", "Status" FROM "Student" ORDER BY "StudentID" DESC LIMIT 50',
   },
   {
     label: 'Recent DB Changes',
-    sql: 'SELECT LogID, ActionType, AffectedTable, AffectedRecordID, Reason, Status, Timestamp FROM Log ORDER BY LogID DESC LIMIT 25',
+    sql: 'SELECT "LogID", "ActionType", "AffectedTable", "AffectedRecordID", "Reason", "Status", "Timestamp" FROM "Log" ORDER BY "LogID" DESC LIMIT 25',
   },
   {
     label: 'Section Enrollment Counts',
-    sql: 'SELECT s.SectionID, s.SectionName, COUNT(st.StudentID) AS TotalStudents FROM Section s LEFT JOIN Student st ON st.SectionID = s.SectionID GROUP BY s.SectionID, s.SectionName ORDER BY s.SectionName ASC',
+    sql: 'SELECT s."SectionID", s."SectionName", COUNT(st."StudentID") AS "TotalStudents" FROM "Section" s LEFT JOIN "Student" st ON st."SectionID" = s."SectionID" GROUP BY s."SectionID", s."SectionName" ORDER BY s."SectionName" ASC',
   },
 ];
 
@@ -491,7 +491,7 @@ export function DatabaseControlView({ onDataChanged }: DatabaseControlViewProps)
                 rows={4}
                 value={sqlInput}
                 onChange={(e) => setSqlInput(e.target.value)}
-                placeholder="Enter a single SQL statement (e.g. SELECT * FROM Student)..."
+                placeholder='Enter a single SQL statement (e.g. SELECT * FROM "Student")...'
                 className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/20"
               />
               <div className="flex items-center justify-between gap-3">
