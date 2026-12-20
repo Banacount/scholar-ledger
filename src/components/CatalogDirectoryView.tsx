@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Plus } from 'lucide-react';
+import { Plus, Trash2 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import type { Course, CourseSubject, Subject, TeacherProfile } from '../types.ts';
 import { Modal } from './Modal.tsx';
@@ -25,6 +25,12 @@ export function CatalogDirectoryView() {
   const [mapModalOpen, setMapModalOpen] = useState(false);
   const [mapCourseId, setMapCourseId] = useState<number>(1);
   const [mapSubjectId, setMapSubjectId] = useState<number>(1);
+
+  // Add Teacher Modal
+  const [teacherModalOpen, setTeacherModalOpen] = useState(false);
+  const [teacherName, setTeacherName] = useState('');
+  const [teacherEmail, setTeacherEmail] = useState('');
+  const [teacherPassword, setTeacherPassword] = useState('');
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -103,6 +109,41 @@ export function CatalogDirectoryView() {
     }
   };
 
+  const handleRemoveMapping = async (courseId: number, subjectId: number) => {
+    setError(null);
+    try {
+      await apiRequest('/api/course-subjects', {
+        method: 'DELETE',
+        body: JSON.stringify({ courseId, subjectId }),
+      });
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to remove mapping.');
+    }
+  };
+
+  const handleAddTeacher = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    try {
+      await apiRequest('/api/teachers', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: teacherName,
+          email: teacherEmail,
+          password: teacherPassword,
+        }),
+      });
+      setTeacherModalOpen(false);
+      setTeacherName('');
+      setTeacherEmail('');
+      setTeacherPassword('');
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to add teacher.');
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4">
@@ -156,6 +197,16 @@ export function CatalogDirectoryView() {
           >
             <Plus className="h-4 w-4" />
             <span>Map Subject to Course</span>
+          </button>
+        )}
+        {subTab === 'teachers' && (
+          <button
+            type="button"
+            onClick={() => setTeacherModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-4 py-1.5 text-sm font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
+          >
+            <Plus className="h-4 w-4" />
+            <span>Add Teacher</span>
           </button>
         )}
       </div>
@@ -222,6 +273,7 @@ export function CatalogDirectoryView() {
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
                   <th className="px-5 py-3">Course</th>
                   <th className="px-4 py-3">Mapped Subject</th>
+                  <th className="px-5 py-3 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -232,6 +284,16 @@ export function CatalogDirectoryView() {
                     </td>
                     <td className="px-4 py-3 font-medium text-slate-900">
                       {cs.SubjectName}
+                    </td>
+                    <td className="px-5 py-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveMapping(cs.CourseID, cs.SubjectID)}
+                        className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Remove</span>
+                      </button>
                     </td>
                   </tr>
                 ))}
@@ -407,6 +469,75 @@ export function CatalogDirectoryView() {
               className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800"
             >
               Save Mapping
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Add Teacher Modal */}
+      <Modal
+        open={teacherModalOpen}
+        onClose={() => setTeacherModalOpen(false)}
+        title="Add Faculty Member"
+        maxWidth="sm"
+      >
+        <form onSubmit={handleAddTeacher} className="space-y-4">
+          <div>
+            <label htmlFor="t-name" className="block text-sm font-medium text-slate-700">
+              Full Name
+            </label>
+            <input
+              id="t-name"
+              type="text"
+              required
+              value={teacherName}
+              onChange={(e) => setTeacherName(e.target.value)}
+              placeholder="e.g., Elena Mercado"
+              className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+            />
+          </div>
+          <div>
+            <label htmlFor="t-email" className="block text-sm font-medium text-slate-700">
+              Institutional Email
+            </label>
+            <input
+              id="t-email"
+              type="email"
+              required
+              value={teacherEmail}
+              onChange={(e) => setTeacherEmail(e.target.value)}
+              placeholder="elena.mercado@sample.ph"
+              className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+            />
+          </div>
+          <div>
+            <label htmlFor="t-pass" className="block text-sm font-medium text-slate-700">
+              Initial Password
+            </label>
+            <input
+              id="t-pass"
+              type="password"
+              required
+              minLength={6}
+              value={teacherPassword}
+              onChange={(e) => setTeacherPassword(e.target.value)}
+              placeholder="Minimum 6 characters"
+              className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+            />
+          </div>
+          <div className="flex justify-end gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => setTeacherModalOpen(false)}
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800"
+            >
+              Add Teacher
             </button>
           </div>
         </form>

@@ -7,6 +7,7 @@ import {
   hashPassword,
   requireAdmin,
   requireAuth,
+  requireTeacher,
   verifyPassword,
 } from './auth.ts';
 import {
@@ -84,6 +85,191 @@ async function verifySectionAccess(
   }
   return sec;
 }
+
+async function verifySectionSubjectAccess(
+  sectionId: number,
+  subjectId: number,
+  teacherId: number,
+  res: Response
+): Promise<boolean> {
+  const link = await db.queryOne<{ SectionSubjectID: number }>(
+    'SELECT "SectionSubjectID" FROM "SectionSubject" WHERE "SectionID" = ? AND "SubjectID" = ? AND "TeacherID" = ? LIMIT 1',
+    [sectionId, subjectId, teacherId]
+  );
+  if (!link) {
+    res.status(403).json({
+      error: 'Access denied: you are not assigned to teach this subject for this section.',
+    });
+    return false;
+  }
+  return true;
+}
+
+type Standing = 'Passed' | 'At Risk' | 'No Grades';
+
+function round1(val: number): number {
+  return Math.round(val * 10) / 10;
+}
+
+function getStanding(avgPct: number | null): Standing {
+  if (avgPct === null) return 'No Grades';
+  return avgPct >= 60 ? 'Passed' : 'At Risk';
+}
+
+function getEquivalentGrade(avgPct: number | null): string | null {
+  if (avgPct === null) return null;
+  if (avgPct >= 96) return '1.00';
+  if (avgPct >= 92) return '1.25';
+  if (avgPct >= 87) return '1.50';
+  if (avgPct >= 82) return '1.75';
+  if (avgPct >= 77) return '2.00';
+  if (avgPct >= 72) return '2.25';
+  if (avgPct >= 67) return '2.50';
+  if (avgPct >= 63) return '2.75';
+  if (avgPct >= 60) return '3.00';
+  return '5.00';
+}
+
+interface RawScoreRow {
+  StudentID: number;
+  SubjectID: number;
+  Score: number;
+  MaxScore: number;
+}
+
+interface RawAttendanceRow {
+  StudentID: number;
+  SubjectID: number;
+  Status: string;
+}
+
+interface ComputedStudentMetrics {
+  scoreCount: number;
+  subjectsGraded: number;
+  totalEarned: number;
+  totalMax: number;
+  avgPercentage: number | null;
+  equivalentGrade: string | null;
+  standing: Standing;
+  attendanceTotal: number;
+  presentCount: number;
+  lateCount: number;
+  excusedCount: number;
+  absentCount: number;
+  attendanceRate: number | null;
+}
+
+function computeMetricsByStudent(
+  scores: RawScoreRow[],
+  attendance: RawAttendanceRow[]
+): Map<number, ComputedStudentMetrics> {
+  const map = new Map<
+    number,
+    {
+      scoreCount: number;
+      totalEarned: number;
+      totalMax: number;
+      bySubject: Map<number, { earned: number; max: number }>;
+      attendanceTotal: number;
+      presentCount: number;
+      lateCount: number;
+      excusedCount: number;
+      absentCount: number;
+    }
+  >();
+
+  const ensure = (studentId: number) => {
+    let entry = map.get(studentId);
+    if (!entry) {
+      entry = {
+        scoreCount: 0,
+        totalEarned: 0,
+        totalMax: 0,
+        bySubject: new Map(),
+        attendanceTotal: 0,
+        presentCount: 0,
+        lateCount: 0,
+        excusedCount: 0,
+        absentCount: 0,
+      };
+      map.set(studentId, entry);
+    }
+    return entry;
+  };
+
+  for (const sc of scores) {
+    const maxScore = Number(sc.MaxScore || 0);
+    const score = Number(sc.Score || 0);
+    if (maxScore <= 0) continue;
+    const entry = ensure(Number(sc.StudentID));
+    entry.scoreCount += 1;
+    entry.totalEarned += score;
+    entry.totalMax += maxScore;
+    const sub = entry.bySubject.get(Number(sc.SubjectID)) ?? { earned: 0, max: 0 };
+    sub.earned += score;
+    sub.max += maxScore;
+    entry.bySubject.set(Number(sc.SubjectID), sub);
+  }
+
+  for (const att of attendance) {
+    const entry = ensure(Number(att.StudentID));
+    entry.attendanceTotal += 1;
+    if (att.Status === 'Present') entry.presentCount += 1;
+    else if (att.Status === 'Late') entry.lateCount += 1;
+    else if (att.Status === 'Excused') entry.excusedCount += 1;
+    else if (att.Status === 'Absent') entry.absentCount += 1;
+  }
+
+  const out = new Map<number, ComputedStudentMetrics>();
+  for (const [studentId, e] of map.entries()) {
+    const subjectPercentages: number[] = [];
+    for (const sub of e.bySubject.values()) {
+      if (sub.max > 0) {
+        subjectPercentages.push((sub.earned / sub.max) * 100);
+      }
+    }
+    const avgPercentage =
+      subjectPercentages.length > 0
+        ? round1(subjectPercentages.reduce((acc, v) => acc + v, 0) / subjectPercentages.length)
+        : null;
+    const attended = e.presentCount + e.lateCount + e.excusedCount;
+    const attendanceRate =
+      e.attendanceTotal > 0 ? round1((attended / e.attendanceTotal) * 100) : null;
+
+    out.set(studentId, {
+      scoreCount: e.scoreCount,
+      subjectsGraded: subjectPercentages.length,
+      totalEarned: round1(e.totalEarned),
+      totalMax: round1(e.totalMax),
+      avgPercentage,
+      equivalentGrade: getEquivalentGrade(avgPercentage),
+      standing: getStanding(avgPercentage),
+      attendanceTotal: e.attendanceTotal,
+      presentCount: e.presentCount,
+      lateCount: e.lateCount,
+      excusedCount: e.excusedCount,
+      absentCount: e.absentCount,
+      attendanceRate,
+    });
+  }
+  return out;
+}
+
+const EMPTY_STUDENT_METRICS: ComputedStudentMetrics = {
+  scoreCount: 0,
+  subjectsGraded: 0,
+  totalEarned: 0,
+  totalMax: 0,
+  avgPercentage: null,
+  equivalentGrade: null,
+  standing: 'No Grades',
+  attendanceTotal: 0,
+  presentCount: 0,
+  lateCount: 0,
+  excusedCount: 0,
+  absentCount: 0,
+  attendanceRate: null,
+};
 
 // Health check
 apiRouter.get(
@@ -326,29 +512,113 @@ apiRouter.get(
            LIMIT 8`
         );
 
-    const sectionSummaries = await db.query(
-      `SELECT
-        s."SectionID",
-        s."SectionName",
-        c."CourseName",
-        COUNT(DISTINCT CASE WHEN st."Status" = 'Active' THEN st."StudentID" END) AS student_count,
-        ROUND(CAST(AVG(CASE WHEN st."Status" = 'Active' AND a."MaxScore" > 0 THEN (sc."Score" * 100.0 / a."MaxScore") END) AS NUMERIC), 1) AS avg_grade_pct,
-        COUNT(DISTINCT CASE WHEN st."Status" = 'Active' AND att."Status" = 'Absent' THEN att."AttendanceID" END) AS absences_count
-      FROM "Section" s
-      JOIN "Course" c ON c."CourseID" = s."CourseID"
-      LEFT JOIN "Student" st ON st."SectionID" = s."SectionID"
-      LEFT JOIN "StudentScore" sc ON sc."StudentID" = st."StudentID"
-      LEFT JOIN "Assessment" a ON a."AssessmentID" = sc."AssessmentID"
-      LEFT JOIN "Attendance" att ON att."StudentID" = st."StudentID"
-      ${
-        isTeacher
-          ? 'WHERE EXISTS (SELECT 1 FROM "SectionSubject" ss WHERE ss."SectionID" = s."SectionID" AND ss."TeacherID" = ?)'
-          : ''
-      }
-      GROUP BY s."SectionID", s."SectionName", c."CourseName"
-      ORDER BY s."SectionName" ASC`,
+    // Fetch non-inflated active sections, students, scores, and attendance separately
+    const sectionRows = await db.query<{
+      SectionID: number;
+      SectionName: string;
+      CourseName: string;
+    }>(
+      `SELECT s."SectionID", s."SectionName", c."CourseName"
+       FROM "Section" s
+       JOIN "Course" c ON c."CourseID" = s."CourseID"
+       ${
+         isTeacher
+           ? 'WHERE EXISTS (SELECT 1 FROM "SectionSubject" ss WHERE ss."SectionID" = s."SectionID" AND ss."TeacherID" = ?)'
+           : ''
+       }
+       ORDER BY s."SectionName" ASC`,
       isTeacher ? [user.id] : []
     );
+
+    const activeStudents = await db.query<{ StudentID: number; SectionID: number }>(
+      isTeacher
+        ? `SELECT DISTINCT st."StudentID", st."SectionID"
+           FROM "Student" st
+           JOIN "SectionSubject" ss ON ss."SectionID" = st."SectionID"
+           WHERE ss."TeacherID" = ? AND st."Status" = 'Active'`
+        : `SELECT "StudentID", "SectionID" FROM "Student" WHERE "Status" = 'Active'`,
+      isTeacher ? [user.id] : []
+    );
+
+    const scoreRows = await db.query<RawScoreRow>(
+      isTeacher
+        ? `SELECT sc."StudentID", a."SubjectID", sc."Score", a."MaxScore"
+           FROM "StudentScore" sc
+           JOIN "Student" st ON st."StudentID" = sc."StudentID"
+           JOIN "Assessment" a ON a."AssessmentID" = sc."AssessmentID"
+           JOIN "SectionSubject" ss ON ss."SectionID" = st."SectionID" AND ss."SubjectID" = a."SubjectID"
+           WHERE ss."TeacherID" = ? AND st."Status" = 'Active'`
+        : `SELECT sc."StudentID", a."SubjectID", sc."Score", a."MaxScore"
+           FROM "StudentScore" sc
+           JOIN "Student" st ON st."StudentID" = sc."StudentID"
+           JOIN "Assessment" a ON a."AssessmentID" = sc."AssessmentID"
+           WHERE st."Status" = 'Active'`,
+      isTeacher ? [user.id] : []
+    );
+
+    const attendanceRows = await db.query<RawAttendanceRow>(
+      isTeacher
+        ? `SELECT att."StudentID", att."SubjectID", att."Status"
+           FROM "Attendance" att
+           JOIN "Student" st ON st."StudentID" = att."StudentID"
+           JOIN "SectionSubject" ss ON ss."SectionID" = st."SectionID" AND ss."SubjectID" = att."SubjectID"
+           WHERE ss."TeacherID" = ? AND st."Status" = 'Active'`
+        : `SELECT att."StudentID", att."SubjectID", att."Status"
+           FROM "Attendance" att
+           JOIN "Student" st ON st."StudentID" = att."StudentID"
+           WHERE st."Status" = 'Active'`,
+      isTeacher ? [user.id] : []
+    );
+
+    const metricsByStudent = computeMetricsByStudent(scoreRows, attendanceRows);
+
+    const gradedStudentAvgs: number[] = [];
+    let atRiskStudents = 0;
+    let totalAttRecords = 0;
+    let totalAttAttended = 0;
+    for (const st of activeStudents) {
+      const m = metricsByStudent.get(st.StudentID);
+      if (!m) continue;
+      if (m.avgPercentage !== null) {
+        gradedStudentAvgs.push(m.avgPercentage);
+        if (m.standing === 'At Risk') atRiskStudents += 1;
+      }
+      totalAttRecords += m.attendanceTotal;
+      totalAttAttended += m.presentCount + m.lateCount + m.excusedCount;
+    }
+
+    const overallAvgGrade =
+      gradedStudentAvgs.length > 0
+        ? round1(gradedStudentAvgs.reduce((acc, v) => acc + v, 0) / gradedStudentAvgs.length)
+        : null;
+    const overallAttendanceRate =
+      totalAttRecords > 0 ? round1((totalAttAttended / totalAttRecords) * 100) : null;
+
+    const sectionSummaries = sectionRows.map((sec) => {
+      const secStudents = activeStudents.filter((st) => st.SectionID === sec.SectionID);
+      const avgs: number[] = [];
+      let absences = 0;
+      let secAttTotal = 0;
+      let secAttAttended = 0;
+      for (const st of secStudents) {
+        const m = metricsByStudent.get(st.StudentID);
+        if (!m) continue;
+        if (m.avgPercentage !== null) avgs.push(m.avgPercentage);
+        absences += m.absentCount;
+        secAttTotal += m.attendanceTotal;
+        secAttAttended += m.presentCount + m.lateCount + m.excusedCount;
+      }
+      return {
+        SectionID: sec.SectionID,
+        SectionName: sec.SectionName,
+        CourseName: sec.CourseName,
+        student_count: secStudents.length,
+        avg_grade_pct:
+          avgs.length > 0 ? round1(avgs.reduce((acc, v) => acc + v, 0) / avgs.length) : null,
+        attendance_rate: secAttTotal > 0 ? round1((secAttAttended / secAttTotal) * 100) : null,
+        absences_count: absences,
+      };
+    });
 
     res.json({
       role: user.role,
@@ -362,6 +632,9 @@ apiRouter.get(
         teachers: teachersCount,
         totalLogs,
         logThreshold: logMaxThreshold,
+        avgGradePct: overallAvgGrade,
+        attendanceRate: overallAttendanceRate,
+        atRiskStudents,
       },
       recentLogs,
       sectionSummaries,
@@ -472,6 +745,31 @@ apiRouter.post(
         Number(courseId),
         Number(subjectId),
       ]);
+
+      // If this subject is already managed by a teacher, automatically attach it to sections of this course
+      const assigned = await db.queryOne<{ TeacherID: number }>(
+        'SELECT "TeacherID" FROM "SectionSubject" WHERE "SubjectID" = ? LIMIT 1',
+        [Number(subjectId)]
+      );
+      if (assigned) {
+        const courseSections = await db.query<{ SectionID: number }>(
+          'SELECT "SectionID" FROM "Section" WHERE "CourseID" = ?',
+          [Number(courseId)]
+        );
+        for (const sec of courseSections) {
+          const exists = await db.queryOne(
+            'SELECT "SectionSubjectID" FROM "SectionSubject" WHERE "SectionID" = ? AND "SubjectID" = ? LIMIT 1',
+            [sec.SectionID, Number(subjectId)]
+          );
+          if (!exists) {
+            await db.execute(
+              'INSERT INTO "SectionSubject" ("SectionID", "SubjectID", "TeacherID") VALUES (?, ?, ?)',
+              [sec.SectionID, Number(subjectId), assigned.TeacherID]
+            );
+          }
+        }
+      }
+
       await recordLog({
         adminId: req.authUser!.id,
         reason: `Mapped Subject #${subjectId} to Course #${courseId}`,
@@ -484,6 +782,302 @@ apiRouter.post(
     } catch {
       res.status(409).json({ error: 'This subject is already mapped to the selected course.' });
     }
+  })
+);
+
+apiRouter.delete(
+  '/course-subjects',
+  requireAdmin,
+  asyncRoute(async (req, res) => {
+    const courseId = Number(req.body?.courseId ?? req.query.courseId);
+    const subjectId = Number(req.body?.subjectId ?? req.query.subjectId);
+    if (!courseId || !subjectId) {
+      res.status(400).json({ error: 'Course and subject are required.' });
+      return;
+    }
+    await db.execute('DELETE FROM "CourseSubject" WHERE "CourseID" = ? AND "SubjectID" = ?', [
+      courseId,
+      subjectId,
+    ]);
+    await db.execute(
+      `DELETE FROM "SectionSubject"
+       WHERE "SubjectID" = ? AND "SectionID" IN (SELECT "SectionID" FROM "Section" WHERE "CourseID" = ?)`,
+      [subjectId, courseId]
+    );
+    await recordLog({
+      adminId: req.authUser!.id,
+      reason: `Removed Subject #${subjectId} from Course #${courseId}`,
+      actionType: 'DELETE',
+      affectedTable: 'CourseSubject',
+      affectedRecordId: courseId,
+      status: 'Approved',
+    });
+    res.json({ ok: true });
+  })
+);
+
+// ==================== TEACHER <-> SUBJECT <-> COURSE MANAGEMENT ====================
+
+apiRouter.get(
+  '/teacher-subjects',
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    const user = req.authUser!;
+    const { search } = req.query as { search?: string };
+
+    const teacherConditions: string[] = ['1=1'];
+    const teacherArgs: Array<string | number> = [];
+
+    if (user.role === 'teacher') {
+      teacherConditions.push('t."TeacherID" = ?');
+      teacherArgs.push(user.id);
+    }
+
+    const teachers = await db.query<{ TeacherID: number; Name: string; Email: string }>(
+      `SELECT t."TeacherID", t."Name", t."Email"
+       FROM "Teacher" t
+       WHERE ${teacherConditions.join(' AND ')}
+       ORDER BY t."Name" ASC`,
+      teacherArgs
+    );
+
+    const assignments = await db.query<{
+      TeacherID: number;
+      SubjectID: number;
+      SubjectName: string;
+      SectionID: number;
+      SectionName: string;
+      CourseID: number;
+      CourseName: string;
+      student_count: number;
+    }>(
+      `SELECT
+        ss."TeacherID",
+        ss."SubjectID",
+        sub."SubjectName",
+        s."SectionID",
+        s."SectionName",
+        c."CourseID",
+        c."CourseName",
+        COUNT(DISTINCT CASE WHEN st."Status" = 'Active' THEN st."StudentID" END) AS student_count
+       FROM "SectionSubject" ss
+       JOIN "Subject" sub ON sub."SubjectID" = ss."SubjectID"
+       JOIN "Section" s ON s."SectionID" = ss."SectionID"
+       JOIN "Course" c ON c."CourseID" = s."CourseID"
+       LEFT JOIN "Student" st ON st."SectionID" = s."SectionID"
+       GROUP BY ss."TeacherID", ss."SubjectID", sub."SubjectName", s."SectionID", s."SectionName", c."CourseID", c."CourseName"
+       ORDER BY sub."SubjectName" ASC, c."CourseName" ASC, s."SectionName" ASC`
+    );
+
+    const subjectCourses = await db.query<{
+      SubjectID: number;
+      CourseID: number;
+      CourseName: string;
+    }>(
+      `SELECT cs."SubjectID", c."CourseID", c."CourseName"
+       FROM "CourseSubject" cs
+       JOIN "Course" c ON c."CourseID" = cs."CourseID"
+       ORDER BY c."CourseName" ASC`
+    );
+
+    const coursesBySubject = new Map<number, Array<{ CourseID: number; CourseName: string }>>();
+    for (const sc of subjectCourses) {
+      const list = coursesBySubject.get(sc.SubjectID) ?? [];
+      list.push({ CourseID: sc.CourseID, CourseName: sc.CourseName });
+      coursesBySubject.set(sc.SubjectID, list);
+    }
+
+    const q = search?.trim().toLowerCase() || '';
+
+    const rows = teachers
+      .map((t) => {
+        const myLinks = assignments.filter((a) => a.TeacherID === t.TeacherID);
+        const bySubject = new Map<
+          number,
+          {
+            SubjectID: number;
+            SubjectName: string;
+            courses: Array<{ CourseID: number; CourseName: string }>;
+            sections: Array<{
+              SectionID: number;
+              SectionName: string;
+              CourseName: string;
+              student_count: number;
+            }>;
+            studentCount: number;
+          }
+        >();
+
+        const distinctCourseIds = new Set<number>();
+        const distinctSectionMap = new Map<number, number>();
+
+        for (const a of myLinks) {
+          let entry = bySubject.get(a.SubjectID);
+          if (!entry) {
+            const linkedCourses = coursesBySubject.get(a.SubjectID) ?? [];
+            for (const lc of linkedCourses) distinctCourseIds.add(lc.CourseID);
+            entry = {
+              SubjectID: a.SubjectID,
+              SubjectName: a.SubjectName,
+              courses: linkedCourses,
+              sections: [],
+              studentCount: 0,
+            };
+            bySubject.set(a.SubjectID, entry);
+          }
+          if (!entry.sections.some((sec) => sec.SectionID === a.SectionID)) {
+            const scCount = Number(a.student_count || 0);
+            entry.sections.push({
+              SectionID: a.SectionID,
+              SectionName: a.SectionName,
+              CourseName: a.CourseName,
+              student_count: scCount,
+            });
+            entry.studentCount += scCount;
+          }
+          distinctCourseIds.add(a.CourseID);
+          distinctSectionMap.set(a.SectionID, Number(a.student_count || 0));
+        }
+
+        const totalStudents = Array.from(distinctSectionMap.values()).reduce(
+          (sum, val) => sum + val,
+          0
+        );
+
+        return {
+          TeacherID: t.TeacherID,
+          Name: t.Name,
+          Email: t.Email,
+          subjects: Array.from(bySubject.values()).sort((a, b) =>
+            a.SubjectName.localeCompare(b.SubjectName)
+          ),
+          courseCount: distinctCourseIds.size,
+          sectionCount: distinctSectionMap.size,
+          studentCount: totalStudents,
+        };
+      })
+      .filter((row) => {
+        if (!q) return true;
+        if (row.Name.toLowerCase().includes(q) || row.Email.toLowerCase().includes(q)) return true;
+        return row.subjects.some(
+          (s) =>
+            s.SubjectName.toLowerCase().includes(q) ||
+            s.courses.some((c) => c.CourseName.toLowerCase().includes(q))
+        );
+      });
+
+    res.json(rows);
+  })
+);
+
+apiRouter.post(
+  '/teacher-subjects',
+  requireAdmin,
+  asyncRoute(async (req, res) => {
+    const admin = req.authUser!;
+    const { teacherId, subjectId } = req.body as { teacherId?: number; subjectId?: number };
+    const tId = Number(teacherId);
+    const sId = Number(subjectId);
+    if (!tId || !sId) {
+      res.status(400).json({ error: 'Teacher and subject are required.' });
+      return;
+    }
+
+    const teacher = await db.queryOne<{ TeacherID: number; Name: string }>(
+      'SELECT "TeacherID", "Name" FROM "Teacher" WHERE "TeacherID" = ?',
+      [tId]
+    );
+    if (!teacher) {
+      res.status(404).json({ error: 'Teacher not found.' });
+      return;
+    }
+
+    const subject = await db.queryOne<{ SubjectID: number; SubjectName: string }>(
+      'SELECT "SubjectID", "SubjectName" FROM "Subject" WHERE "SubjectID" = ?',
+      [sId]
+    );
+    if (!subject) {
+      res.status(404).json({ error: 'Subject not found.' });
+      return;
+    }
+
+    // Find all sections belonging to courses mapped to this subject
+    const targetSections = await db.query<{ SectionID: number }>(
+      `SELECT DISTINCT s."SectionID"
+       FROM "Section" s
+       JOIN "CourseSubject" cs ON cs."CourseID" = s."CourseID"
+       WHERE cs."SubjectID" = ?`,
+      [sId]
+    );
+
+    if (targetSections.length === 0) {
+      const courseLinkCount = await db.queryOne<{ c: number }>(
+        'SELECT COUNT(*) AS c FROM "CourseSubject" WHERE "SubjectID" = ?',
+        [sId]
+      );
+      if ((courseLinkCount?.c ?? 0) === 0) {
+        res.status(400).json({
+          error: `Link "${subject.SubjectName}" to at least one Course under Catalog & Faculty before assigning a teacher.`,
+        });
+        return;
+      }
+      res.status(400).json({
+        error: `No sections exist yet for the courses taking "${subject.SubjectName}". Add a section first.`,
+      });
+      return;
+    }
+
+    // Assign this teacher as the owner of the subject across all sections of courses taking it
+    await db.execute('DELETE FROM "SectionSubject" WHERE "SubjectID" = ?', [sId]);
+    for (const sec of targetSections) {
+      await db.execute(
+        'INSERT INTO "SectionSubject" ("SectionID", "SubjectID", "TeacherID") VALUES (?, ?, ?)',
+        [sec.SectionID, sId, tId]
+      );
+    }
+
+    await recordLog({
+      teacherId: tId,
+      adminId: admin.id,
+      reason: `Assigned subject "${subject.SubjectName}" to ${teacher.Name} (${targetSections.length} sections)`,
+      actionType: 'ADD',
+      affectedTable: 'SectionSubject',
+      affectedRecordId: sId,
+      status: 'Approved',
+    });
+
+    res.status(201).json({ ok: true, sectionsLinked: targetSections.length });
+  })
+);
+
+apiRouter.delete(
+  '/teacher-subjects',
+  requireAdmin,
+  asyncRoute(async (req, res) => {
+    const admin = req.authUser!;
+    const tId = Number(req.body?.teacherId ?? req.query.teacherId);
+    const sId = Number(req.body?.subjectId ?? req.query.subjectId);
+    if (!tId || !sId) {
+      res.status(400).json({ error: 'Teacher and subject are required.' });
+      return;
+    }
+
+    await db.execute(
+      'DELETE FROM "SectionSubject" WHERE "TeacherID" = ? AND "SubjectID" = ?',
+      [tId, sId]
+    );
+
+    await recordLog({
+      teacherId: tId,
+      adminId: admin.id,
+      reason: `Unassigned Subject #${sId} from Teacher #${tId}`,
+      actionType: 'DELETE',
+      affectedTable: 'SectionSubject',
+      affectedRecordId: sId,
+      status: 'Approved',
+    });
+
+    res.json({ ok: true });
   })
 );
 
@@ -505,6 +1099,57 @@ apiRouter.get(
       ORDER BY t."Name" ASC`
     );
     res.json(rows);
+  })
+);
+
+apiRouter.post(
+  '/teachers',
+  requireAdmin,
+  asyncRoute(async (req, res) => {
+    const { name, email, password } = req.body as {
+      name?: string;
+      email?: string;
+      password?: string;
+    };
+    if (!name?.trim() || !email?.trim() || !password) {
+      res.status(400).json({ error: 'Name, email, and initial password are required.' });
+      return;
+    }
+    if (password.length < 6) {
+      res.status(400).json({ error: 'Password must be at least 6 characters long.' });
+      return;
+    }
+    const normalizedEmail = email.trim().toLowerCase();
+    const existingTeacher = await db.queryOne(
+      'SELECT "TeacherID" FROM "Teacher" WHERE lower("Email") = ?',
+      [normalizedEmail]
+    );
+    const existingAdmin = await db.queryOne(
+      'SELECT "AdminID" FROM "Admin" WHERE lower("Email") = ?',
+      [normalizedEmail]
+    );
+    if (existingTeacher || existingAdmin) {
+      res.status(409).json({ error: 'An account with this email already exists.' });
+      return;
+    }
+    const info = await db.execute(
+      'INSERT INTO "Teacher" ("Name", "Email", "Password") VALUES (?, ?, ?)',
+      [name.trim(), normalizedEmail, hashPassword(password)]
+    );
+    await recordLog({
+      adminId: req.authUser!.id,
+      reason: `Added faculty member ${name.trim()}`,
+      actionType: 'ADD',
+      affectedTable: 'Teacher',
+      affectedRecordId: info.insertId,
+      status: 'Approved',
+    });
+    res.status(201).json(
+      await db.queryOne(
+        'SELECT "TeacherID", "Name", "Email", 0 AS section_count, 0 AS student_count FROM "Teacher" WHERE "TeacherID" = ?',
+        [info.insertId]
+      )
+    );
   })
 );
 
@@ -549,6 +1194,11 @@ apiRouter.get(
         ? `STRING_AGG(DISTINCT t."Name", ',')`
         : `GROUP_CONCAT(DISTINCT t."Name")`;
 
+    const teacherJoinCond =
+      user.role === 'teacher'
+        ? `LEFT JOIN "SectionSubject" ss ON ss."SectionID" = s."SectionID" AND ss."TeacherID" = ${Number(user.id)}`
+        : 'LEFT JOIN "SectionSubject" ss ON ss."SectionID" = s."SectionID"';
+
     const sql = `
       SELECT
         s."SectionID",
@@ -560,7 +1210,7 @@ apiRouter.get(
         COUNT(DISTINCT ss."SectionSubjectID") AS subject_count
       FROM "Section" s
       JOIN "Course" c ON c."CourseID" = s."CourseID"
-      LEFT JOIN "SectionSubject" ss ON ss."SectionID" = s."SectionID"
+      ${teacherJoinCond}
       LEFT JOIN "Teacher" t ON t."TeacherID" = ss."TeacherID"
       LEFT JOIN "Student" st ON st."SectionID" = s."SectionID"
       WHERE ${conditions.join(' AND ')}
@@ -573,14 +1223,12 @@ apiRouter.get(
 
 apiRouter.post(
   '/sections',
-  requireAuth,
+  requireAdmin,
   asyncRoute(async (req, res) => {
-    const user = req.authUser!;
-    const { sectionName, courseId, subjectId, teacherId, reason } = req.body as {
+    const admin = req.authUser!;
+    const { sectionName, courseId, reason } = req.body as {
       sectionName?: string;
       courseId?: number;
-      subjectId?: number;
-      teacherId?: number;
       reason?: string;
     };
 
@@ -589,51 +1237,38 @@ apiRouter.post(
       return;
     }
 
-    const assignedTeacherId = user.role === 'teacher' ? user.id : Number(teacherId || 1);
     const info = await db.execute(
       'INSERT INTO "Section" ("CourseID", "SectionName") VALUES (?, ?)',
       [Number(courseId), sectionName.trim().toUpperCase()]
     );
     const sectionId = info.insertId;
 
-    if (subjectId) {
-      await db.execute(
-        'INSERT INTO "SectionSubject" ("SectionID", "SubjectID", "TeacherID") VALUES (?, ?, ?)',
-        [sectionId, Number(subjectId), assignedTeacherId]
+    // Inherit each course subject's currently assigned teacher automatically
+    const courseSubRows = await db.query<{ SubjectID: number }>(
+      'SELECT "SubjectID" FROM "CourseSubject" WHERE "CourseID" = ?',
+      [Number(courseId)]
+    );
+    for (const cs of courseSubRows) {
+      const assigned = await db.queryOne<{ TeacherID: number }>(
+        'SELECT "TeacherID" FROM "SectionSubject" WHERE "SubjectID" = ? LIMIT 1',
+        [cs.SubjectID]
       );
-    } else {
-      const mapped = await db.query<{ SubjectID: number }>(
-        'SELECT "SubjectID" FROM "CourseSubject" WHERE "CourseID" = ?',
-        [Number(courseId)]
-      );
-      if (mapped.length > 0) {
-        for (const m of mapped) {
-          await db.execute(
-            'INSERT INTO "SectionSubject" ("SectionID", "SubjectID", "TeacherID") VALUES (?, ?, ?)',
-            [sectionId, m.SubjectID, assignedTeacherId]
-          );
-        }
-      } else {
-        const firstSub = await db.queryOne<{ SubjectID: number }>(
-          'SELECT "SubjectID" FROM "Subject" ORDER BY "SubjectID" ASC LIMIT 1'
+      if (assigned) {
+        await db.execute(
+          'INSERT INTO "SectionSubject" ("SectionID", "SubjectID", "TeacherID") VALUES (?, ?, ?)',
+          [sectionId, cs.SubjectID, assigned.TeacherID]
         );
-        if (firstSub) {
-          await db.execute(
-            'INSERT INTO "SectionSubject" ("SectionID", "SubjectID", "TeacherID") VALUES (?, ?, ?)',
-            [sectionId, firstSub.SubjectID, assignedTeacherId]
-          );
-        }
       }
     }
 
     await recordLog({
-      teacherId: user.role === 'teacher' ? user.id : assignedTeacherId,
-      adminId: user.role === 'admin' ? user.id : null,
-      reason: reason?.trim() || 'New section opened',
+      teacherId: null,
+      adminId: admin.id,
+      reason: reason?.trim() || `Opened section ${sectionName.trim().toUpperCase()}`,
       actionType: 'ADD',
       affectedTable: 'Section',
       affectedRecordId: sectionId,
-      status: user.role === 'admin' ? 'Approved' : 'Pending',
+      status: 'Approved',
     });
 
     const created = await db.queryOne(
@@ -649,7 +1284,7 @@ apiRouter.post(
 
 apiRouter.put(
   '/sections/:id',
-  requireAuth,
+  requireAdmin,
   asyncRoute(async (req, res) => {
     const user = req.authUser!;
     const sectionId = Number(req.params.id);
@@ -688,7 +1323,7 @@ apiRouter.put(
 
 apiRouter.delete(
   '/sections/:id',
-  requireAuth,
+  requireAdmin,
   asyncRoute(async (req, res) => {
     const user = req.authUser!;
     const sectionId = Number(req.params.id);
@@ -785,22 +1420,22 @@ apiRouter.get(
 
 apiRouter.post(
   '/section-subjects',
-  requireAuth,
+  requireAdmin,
   asyncRoute(async (req, res) => {
-    const user = req.authUser!;
+    const admin = req.authUser!;
     const { sectionId, subjectId, teacherId } = req.body as {
       sectionId?: number;
       subjectId?: number;
       teacherId?: number;
     };
-    if (!sectionId || !subjectId) {
-      res.status(400).json({ error: 'Section and subject are required.' });
+    if (!sectionId || !subjectId || !teacherId) {
+      res.status(400).json({ error: 'Section, subject, and assigned teacher are required.' });
       return;
     }
-    const sec = await verifySectionAccess(Number(sectionId), user, res);
+    const sec = await verifySectionAccess(Number(sectionId), admin, res);
     if (!sec) return;
 
-    const assignedTeacher = user.role === 'teacher' ? user.id : Number(teacherId || user.id);
+    const assignedTeacher = Number(teacherId);
     const exists = await db.queryOne(
       'SELECT "SectionSubjectID" FROM "SectionSubject" WHERE "SectionID" = ? AND "SubjectID" = ? AND "TeacherID" = ?',
       [Number(sectionId), Number(subjectId), assignedTeacher]
@@ -815,19 +1450,49 @@ apiRouter.post(
       [Number(sectionId), Number(subjectId), assignedTeacher]
     );
     await recordLog({
-      teacherId: user.role === 'teacher' ? user.id : assignedTeacher,
-      adminId: user.role === 'admin' ? user.id : null,
+      teacherId: assignedTeacher,
+      adminId: admin.id,
       reason: `Assigned Subject #${subjectId} to Section #${sectionId}`,
       actionType: 'ADD',
       affectedTable: 'SectionSubject',
       affectedRecordId: info.insertId,
-      status: user.role === 'admin' ? 'Approved' : 'Logged',
+      status: 'Approved',
     });
     res.status(201).json({ SectionSubjectID: info.insertId });
   })
 );
 
-// ==================== STUDENTS (LAYER 1) ====================
+apiRouter.delete(
+  '/section-subjects/:id',
+  requireAdmin,
+  asyncRoute(async (req, res) => {
+    const admin = req.authUser!;
+    const id = Number(req.params.id);
+    const existing = await db.queryOne<{
+      SectionSubjectID: number;
+      SectionID: number;
+      SubjectID: number;
+      TeacherID: number;
+    }>('SELECT * FROM "SectionSubject" WHERE "SectionSubjectID" = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Section subject assignment not found.' });
+      return;
+    }
+    await db.execute('DELETE FROM "SectionSubject" WHERE "SectionSubjectID" = ?', [id]);
+    await recordLog({
+      teacherId: existing.TeacherID,
+      adminId: admin.id,
+      reason: `Removed Subject #${existing.SubjectID} assignment from Section #${existing.SectionID}`,
+      actionType: 'DELETE',
+      affectedTable: 'SectionSubject',
+      affectedRecordId: id,
+      status: 'Approved',
+    });
+    res.json({ ok: true });
+  })
+);
+
+// ==================== STUDENTS (ADMIN ENROLLMENT, SHARED READ) ====================
 
 apiRouter.get(
   '/students',
@@ -838,16 +1503,6 @@ apiRouter.get(
       string,
       string | undefined
     >;
-
-    const sortMap: Record<string, string> = {
-      Name: 'st."Name"',
-      StudentID: 'st."StudentID"',
-      SectionName: 's."SectionName"',
-      avg_percentage: 'avg_percentage',
-      absences_count: 'absences_count',
-    };
-    const orderCol = sortMap[sortBy || 'Name'] || 'st."Name"';
-    const dir = sortDir === 'desc' ? 'DESC' : 'ASC';
 
     const conditions: string[] = [];
     const args: Array<string | number> = [];
@@ -878,37 +1533,421 @@ apiRouter.get(
     }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-    const sql = `
-      SELECT
+    const baseStudents = await db.query<{
+      StudentID: number;
+      SectionID: number;
+      Name: string;
+      Email: string | null;
+      Status: string;
+      SectionName: string;
+      CourseName: string;
+    }>(
+      `SELECT
         st."StudentID",
         st."SectionID",
         st."Name",
         st."Email",
         st."Status",
         s."SectionName",
-        c."CourseName",
-        COUNT(DISTINCT sc."ScoreID") AS score_count,
-        ROUND(CAST(AVG(CASE WHEN a."MaxScore" > 0 THEN (sc."Score" * 100.0 / a."MaxScore") END) AS NUMERIC), 1) AS avg_percentage,
-        COUNT(DISTINCT CASE WHEN att."Status" = 'Absent' THEN att."AttendanceID" END) AS absences_count
+        c."CourseName"
       FROM "Student" st
       JOIN "Section" s ON s."SectionID" = st."SectionID"
       JOIN "Course" c ON c."CourseID" = s."CourseID"
-      LEFT JOIN "StudentScore" sc ON sc."StudentID" = st."StudentID"
-      LEFT JOIN "Assessment" a ON a."AssessmentID" = sc."AssessmentID"
-      LEFT JOIN "Attendance" att ON att."StudentID" = st."StudentID"
       ${whereClause}
-      GROUP BY st."StudentID", st."SectionID", st."Name", st."Email", st."Status", s."SectionName", c."CourseName"
-      ORDER BY ${orderCol} ${dir}, st."StudentID" ASC
-    `;
-    res.json(await db.query(sql, args));
+      ORDER BY st."Name" ASC, st."StudentID" ASC`,
+      args
+    );
+
+    if (baseStudents.length === 0) {
+      res.json([]);
+      return;
+    }
+
+    const studentIds = baseStudents.map((s) => s.StudentID);
+    const idPlaceholders = studentIds.map(() => '?').join(',');
+
+    const scoreRows =
+      user.role === 'teacher'
+        ? await db.query<RawScoreRow>(
+            `SELECT sc."StudentID", a."SubjectID", sc."Score", a."MaxScore"
+             FROM "StudentScore" sc
+             JOIN "Student" st ON st."StudentID" = sc."StudentID"
+             JOIN "Assessment" a ON a."AssessmentID" = sc."AssessmentID"
+             JOIN "SectionSubject" ss ON ss."SectionID" = st."SectionID" AND ss."SubjectID" = a."SubjectID"
+             WHERE ss."TeacherID" = ? AND sc."StudentID" IN (${idPlaceholders})`,
+            [user.id, ...studentIds]
+          )
+        : await db.query<RawScoreRow>(
+            `SELECT sc."StudentID", a."SubjectID", sc."Score", a."MaxScore"
+             FROM "StudentScore" sc
+             JOIN "Assessment" a ON a."AssessmentID" = sc."AssessmentID"
+             WHERE sc."StudentID" IN (${idPlaceholders})`,
+            studentIds
+          );
+
+    const attendanceRows =
+      user.role === 'teacher'
+        ? await db.query<RawAttendanceRow>(
+            `SELECT att."StudentID", att."SubjectID", att."Status"
+             FROM "Attendance" att
+             JOIN "Student" st ON st."StudentID" = att."StudentID"
+             JOIN "SectionSubject" ss ON ss."SectionID" = st."SectionID" AND ss."SubjectID" = att."SubjectID"
+             WHERE ss."TeacherID" = ? AND att."StudentID" IN (${idPlaceholders})`,
+            [user.id, ...studentIds]
+          )
+        : await db.query<RawAttendanceRow>(
+            `SELECT att."StudentID", att."SubjectID", att."Status"
+             FROM "Attendance" att
+             WHERE att."StudentID" IN (${idPlaceholders})`,
+            studentIds
+          );
+
+    const metricsMap = computeMetricsByStudent(scoreRows, attendanceRows);
+
+    const enriched = baseStudents.map((st) => {
+      const m = metricsMap.get(st.StudentID) ?? EMPTY_STUDENT_METRICS;
+      return {
+        ...st,
+        score_count: m.scoreCount,
+        subjects_graded: m.subjectsGraded,
+        avg_percentage: m.avgPercentage,
+        equivalent_grade: m.equivalentGrade,
+        standing: m.standing,
+        absences_count: m.absentCount,
+        attendance_total: m.attendanceTotal,
+        attendance_rate: m.attendanceRate,
+      };
+    });
+
+    const mult = sortDir === 'desc' ? -1 : 1;
+    const key = sortBy || 'Name';
+    enriched.sort((a, b) => {
+      if (key === 'StudentID') return (a.StudentID - b.StudentID) * mult;
+      if (key === 'SectionName') return a.SectionName.localeCompare(b.SectionName) * mult;
+      if (key === 'absences_count') return (a.absences_count - b.absences_count) * mult;
+      if (key === 'avg_percentage') {
+        const av = a.avg_percentage ?? -1;
+        const bv = b.avg_percentage ?? -1;
+        return (av - bv) * mult;
+      }
+      return a.Name.localeCompare(b.Name) * mult;
+    });
+
+    res.json(enriched);
+  })
+);
+
+apiRouter.get(
+  '/grade-summary',
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    const user = req.authUser!;
+    const { sectionId, search } = req.query as { sectionId?: string; search?: string };
+
+    const conditions = [`st."Status" = 'Active'`];
+    const args: Array<string | number> = [];
+
+    if (user.role === 'teacher') {
+      conditions.push(
+        'EXISTS (SELECT 1 FROM "SectionSubject" ss WHERE ss."SectionID" = st."SectionID" AND ss."TeacherID" = ?)'
+      );
+      args.push(user.id);
+    }
+    if (sectionId && sectionId !== 'all') {
+      conditions.push('st."SectionID" = ?');
+      args.push(Number(sectionId));
+    }
+    if (search?.trim()) {
+      const q = `%${search.trim().toLowerCase()}%`;
+      conditions.push(
+        `(lower(st."Name") LIKE ? OR lower(s."SectionName") LIKE ? OR lower(c."CourseName") LIKE ?)`
+      );
+      args.push(q, q, q);
+    }
+
+    const students = await db.query<{
+      StudentID: number;
+      Name: string;
+      Email: string | null;
+      SectionID: number;
+      SectionName: string;
+      CourseName: string;
+    }>(
+      `SELECT st."StudentID", st."Name", st."Email", st."SectionID", s."SectionName", c."CourseName"
+       FROM "Student" st
+       JOIN "Section" s ON s."SectionID" = st."SectionID"
+       JOIN "Course" c ON c."CourseID" = s."CourseID"
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY s."SectionName" ASC, st."Name" ASC`,
+      args
+    );
+
+    if (students.length === 0) {
+      res.json([]);
+      return;
+    }
+
+    const studentIds = students.map((s) => s.StudentID);
+    const idPlaceholders = studentIds.map(() => '?').join(',');
+
+    const scoreRows =
+      user.role === 'teacher'
+        ? await db.query<RawScoreRow>(
+            `SELECT sc."StudentID", a."SubjectID", sc."Score", a."MaxScore"
+             FROM "StudentScore" sc
+             JOIN "Student" st ON st."StudentID" = sc."StudentID"
+             JOIN "Assessment" a ON a."AssessmentID" = sc."AssessmentID"
+             JOIN "SectionSubject" ss ON ss."SectionID" = st."SectionID" AND ss."SubjectID" = a."SubjectID"
+             WHERE ss."TeacherID" = ? AND sc."StudentID" IN (${idPlaceholders})`,
+            [user.id, ...studentIds]
+          )
+        : await db.query<RawScoreRow>(
+            `SELECT sc."StudentID", a."SubjectID", sc."Score", a."MaxScore"
+             FROM "StudentScore" sc
+             JOIN "Assessment" a ON a."AssessmentID" = sc."AssessmentID"
+             WHERE sc."StudentID" IN (${idPlaceholders})`,
+            studentIds
+          );
+
+    const attendanceRows =
+      user.role === 'teacher'
+        ? await db.query<RawAttendanceRow>(
+            `SELECT att."StudentID", att."SubjectID", att."Status"
+             FROM "Attendance" att
+             JOIN "Student" st ON st."StudentID" = att."StudentID"
+             JOIN "SectionSubject" ss ON ss."SectionID" = st."SectionID" AND ss."SubjectID" = att."SubjectID"
+             WHERE ss."TeacherID" = ? AND att."StudentID" IN (${idPlaceholders})`,
+            [user.id, ...studentIds]
+          )
+        : await db.query<RawAttendanceRow>(
+            `SELECT att."StudentID", att."SubjectID", att."Status"
+             FROM "Attendance" att
+             WHERE att."StudentID" IN (${idPlaceholders})`,
+            studentIds
+          );
+
+    const metricsMap = computeMetricsByStudent(scoreRows, attendanceRows);
+
+    const summaryRows = students.map((st) => {
+      const m = metricsMap.get(st.StudentID) ?? EMPTY_STUDENT_METRICS;
+      return {
+        StudentID: st.StudentID,
+        Name: st.Name,
+        Email: st.Email,
+        SectionID: st.SectionID,
+        SectionName: st.SectionName,
+        CourseName: st.CourseName,
+        subjectsGraded: m.subjectsGraded,
+        scoreCount: m.scoreCount,
+        totalEarned: m.totalEarned,
+        totalMax: m.totalMax,
+        avgPercentage: m.avgPercentage,
+        equivalentGrade: m.equivalentGrade,
+        standing: m.standing,
+        attendanceTotal: m.attendanceTotal,
+        attendanceRate: m.attendanceRate,
+        absencesCount: m.absentCount,
+      };
+    });
+
+    res.json(summaryRows);
+  })
+);
+
+apiRouter.get(
+  '/students/:id/report',
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    const user = req.authUser!;
+    const studentId = Number(req.params.id);
+
+    const student = await db.queryOne<{
+      StudentID: number;
+      Name: string;
+      Email: string | null;
+      Status: string;
+      SectionID: number;
+      SectionName: string;
+      CourseName: string;
+    }>(
+      `SELECT st."StudentID", st."Name", st."Email", st."Status", st."SectionID", s."SectionName", c."CourseName"
+       FROM "Student" st
+       JOIN "Section" s ON s."SectionID" = st."SectionID"
+       JOIN "Course" c ON c."CourseID" = s."CourseID"
+       WHERE st."StudentID" = ?`,
+      [studentId]
+    );
+    if (!student) {
+      res.status(404).json({ error: 'Student not found.' });
+      return;
+    }
+    if (!(await verifySectionAccess(student.SectionID, user, res))) return;
+
+    const enrolledSubjects = await db.query<{
+      SubjectID: number;
+      SubjectName: string;
+      TeacherName: string | null;
+    }>(
+      user.role === 'teacher'
+        ? `SELECT sub."SubjectID", sub."SubjectName", t."Name" AS "TeacherName"
+           FROM "SectionSubject" ss
+           JOIN "Subject" sub ON sub."SubjectID" = ss."SubjectID"
+           JOIN "Teacher" t ON t."TeacherID" = ss."TeacherID"
+           WHERE ss."SectionID" = ? AND ss."TeacherID" = ?
+           ORDER BY sub."SubjectName" ASC`
+        : `SELECT sub."SubjectID", sub."SubjectName", t."Name" AS "TeacherName"
+           FROM "SectionSubject" ss
+           JOIN "Subject" sub ON sub."SubjectID" = ss."SubjectID"
+           JOIN "Teacher" t ON t."TeacherID" = ss."TeacherID"
+           WHERE ss."SectionID" = ?
+           ORDER BY sub."SubjectName" ASC`,
+      user.role === 'teacher' ? [student.SectionID, user.id] : [student.SectionID]
+    );
+
+    const scores = await db.query<{
+      ScoreID: number;
+      AssessmentID: number;
+      StudentID: number;
+      Score: number;
+      Remarks: string | null;
+      SubjectID: number;
+      SubjectName: string;
+      AssessmentTitle: string;
+      AssessmentType: string;
+      MaxScore: number;
+    }>(
+      user.role === 'teacher'
+        ? `SELECT
+            sc."ScoreID", sc."AssessmentID", sc."StudentID", sc."Score", sc."Remarks",
+            a."SubjectID", sub."SubjectName", a."Title" AS "AssessmentTitle",
+            a."AssessmentType", a."MaxScore"
+           FROM "StudentScore" sc
+           JOIN "Assessment" a ON a."AssessmentID" = sc."AssessmentID"
+           JOIN "Subject" sub ON sub."SubjectID" = a."SubjectID"
+           JOIN "SectionSubject" ss ON ss."SectionID" = ? AND ss."SubjectID" = a."SubjectID"
+           WHERE sc."StudentID" = ? AND ss."TeacherID" = ?
+           ORDER BY sub."SubjectName" ASC, a."AssessmentID" ASC`
+        : `SELECT
+            sc."ScoreID", sc."AssessmentID", sc."StudentID", sc."Score", sc."Remarks",
+            a."SubjectID", sub."SubjectName", a."Title" AS "AssessmentTitle",
+            a."AssessmentType", a."MaxScore"
+           FROM "StudentScore" sc
+           JOIN "Assessment" a ON a."AssessmentID" = sc."AssessmentID"
+           JOIN "Subject" sub ON sub."SubjectID" = a."SubjectID"
+           WHERE sc."StudentID" = ?
+           ORDER BY sub."SubjectName" ASC, a."AssessmentID" ASC`,
+      user.role === 'teacher' ? [student.SectionID, studentId, user.id] : [studentId]
+    );
+
+    const attendanceRows = await db.query<RawAttendanceRow>(
+      user.role === 'teacher'
+        ? `SELECT att."StudentID", att."SubjectID", att."Status"
+           FROM "Attendance" att
+           JOIN "SectionSubject" ss ON ss."SectionID" = ? AND ss."SubjectID" = att."SubjectID"
+           WHERE att."StudentID" = ? AND ss."TeacherID" = ?`
+        : `SELECT att."StudentID", att."SubjectID", att."Status"
+           FROM "Attendance" att
+           WHERE att."StudentID" = ?`,
+      user.role === 'teacher' ? [student.SectionID, studentId, user.id] : [studentId]
+    );
+
+    const subjectMap = new Map<
+      number,
+      {
+        SubjectID: number;
+        SubjectName: string;
+        TeacherName: string | null;
+        gradedCount: number;
+        totalEarned: number;
+        totalMax: number;
+      }
+    >();
+
+    for (const sub of enrolledSubjects) {
+      subjectMap.set(sub.SubjectID, {
+        SubjectID: sub.SubjectID,
+        SubjectName: sub.SubjectName,
+        TeacherName: sub.TeacherName,
+        gradedCount: 0,
+        totalEarned: 0,
+        totalMax: 0,
+      });
+    }
+
+    for (const sc of scores) {
+      let item = subjectMap.get(sc.SubjectID);
+      if (!item) {
+        item = {
+          SubjectID: sc.SubjectID,
+          SubjectName: sc.SubjectName,
+          TeacherName: null,
+          gradedCount: 0,
+          totalEarned: 0,
+          totalMax: 0,
+        };
+        subjectMap.set(sc.SubjectID, item);
+      }
+      item.gradedCount += 1;
+      item.totalEarned += Number(sc.Score);
+      item.totalMax += Number(sc.MaxScore);
+    }
+
+    const subjectSummaries = Array.from(subjectMap.values())
+      .map((item) => {
+        const averagePct = item.totalMax > 0 ? round1((item.totalEarned / item.totalMax) * 100) : null;
+        return {
+          ...item,
+          totalEarned: round1(item.totalEarned),
+          totalMax: round1(item.totalMax),
+          averagePct,
+          equivalentGrade: getEquivalentGrade(averagePct),
+          standing: getStanding(averagePct),
+        };
+      })
+      .sort((a, b) => a.SubjectName.localeCompare(b.SubjectName));
+
+    const metrics =
+      computeMetricsByStudent(
+        scores.map((s) => ({
+          StudentID: s.StudentID,
+          SubjectID: s.SubjectID,
+          Score: s.Score,
+          MaxScore: s.MaxScore,
+        })),
+        attendanceRows
+      ).get(studentId) ?? EMPTY_STUDENT_METRICS;
+
+    res.json({
+      student,
+      summary: {
+        overallAverage: metrics.avgPercentage,
+        equivalentGrade: metrics.equivalentGrade,
+        standing: metrics.standing,
+        subjectsGraded: metrics.subjectsGraded,
+        totalAssessmentsGraded: metrics.scoreCount,
+        attendanceRate: metrics.attendanceRate,
+        totalAttendanceSessions: metrics.attendanceTotal,
+        presentCount: metrics.presentCount,
+        lateCount: metrics.lateCount,
+        excusedCount: metrics.excusedCount,
+        absentCount: metrics.absentCount,
+      },
+      subjectSummaries,
+      scores: scores.map((s) => ({
+        ...s,
+        StudentName: student.Name,
+        SectionID: student.SectionID,
+        SectionName: student.SectionName,
+      })),
+    });
   })
 );
 
 apiRouter.post(
   '/students',
-  requireAuth,
+  requireAdmin,
   asyncRoute(async (req, res) => {
-    const user = req.authUser!;
+    const admin = req.authUser!;
     const { name, email, sectionId, reason } = req.body as {
       name?: string;
       email?: string;
@@ -921,7 +1960,7 @@ apiRouter.post(
       return;
     }
 
-    const sec = await verifySectionAccess(Number(sectionId), user, res);
+    const sec = await verifySectionAccess(Number(sectionId), admin, res);
     if (!sec) return;
 
     const cleanEmail = email?.trim() ? email.trim().toLowerCase() : null;
@@ -933,13 +1972,12 @@ apiRouter.post(
       );
 
       await recordLog({
-        teacherId: user.role === 'teacher' ? user.id : null,
-        adminId: user.role === 'admin' ? user.id : null,
-        reason: reason?.trim() || 'New student enrolled in section',
+        adminId: admin.id,
+        reason: reason?.trim() || `Enrolled ${name.trim()} in ${sec.SectionName}`,
         actionType: 'ADD',
         affectedTable: 'Student',
         affectedRecordId: info.insertId,
-        status: user.role === 'admin' ? 'Approved' : 'Pending',
+        status: 'Approved',
       });
 
       res
@@ -953,9 +1991,9 @@ apiRouter.post(
 
 apiRouter.put(
   '/students/:id',
-  requireAuth,
+  requireAdmin,
   asyncRoute(async (req, res) => {
-    const user = req.authUser!;
+    const admin = req.authUser!;
     const studentId = Number(req.params.id);
 
     const existing = await db.queryOne<{ StudentID: number; SectionID: number }>(
@@ -966,7 +2004,6 @@ apiRouter.put(
       res.status(404).json({ error: 'Student not found.' });
       return;
     }
-    if (!(await verifySectionAccess(existing.SectionID, user, res))) return;
 
     const { name, email, sectionId, status, reason } = req.body as {
       name?: string;
@@ -980,13 +2017,16 @@ apiRouter.put(
       res.status(400).json({ error: 'Student name and section are required.' });
       return;
     }
-    if (!(await verifySectionAccess(Number(sectionId), user, res))) return;
+    if (!(await verifySectionAccess(Number(sectionId), admin, res))) return;
+
+    const allowedStatuses = ['Active', 'Archived', 'Deleted'];
+    const nextStatus = status?.trim() && allowedStatuses.includes(status.trim()) ? status.trim() : 'Active';
 
     const cleanEmail = email?.trim() ? email.trim().toLowerCase() : null;
     try {
       await db.execute(
         'UPDATE "Student" SET "Name" = ?, "Email" = ?, "SectionID" = ?, "Status" = ? WHERE "StudentID" = ?',
-        [name.trim(), cleanEmail, Number(sectionId), status?.trim() || 'Active', studentId]
+        [name.trim(), cleanEmail, Number(sectionId), nextStatus, studentId]
       );
     } catch {
       res.status(409).json({ error: 'Student email conflicts with another record.' });
@@ -994,13 +2034,12 @@ apiRouter.put(
     }
 
     await recordLog({
-      teacherId: user.role === 'teacher' ? user.id : null,
-      adminId: user.role === 'admin' ? user.id : null,
-      reason: reason?.trim() || 'Updated student details',
+      adminId: admin.id,
+      reason: reason?.trim() || 'Updated student enrollment details',
       actionType: 'EDIT',
       affectedTable: 'Student',
       affectedRecordId: studentId,
-      status: user.role === 'admin' ? 'Approved' : reason?.trim() ? 'Pending' : 'Logged',
+      status: 'Approved',
     });
 
     res.json(await db.queryOne('SELECT * FROM "Student" WHERE "StudentID" = ?', [studentId]));
@@ -1009,9 +2048,9 @@ apiRouter.put(
 
 apiRouter.delete(
   '/students/:id',
-  requireAuth,
+  requireAdmin,
   asyncRoute(async (req, res) => {
-    const user = req.authUser!;
+    const admin = req.authUser!;
     const studentId = Number(req.params.id);
 
     const existing = await db.queryOne<{ StudentID: number; SectionID: number }>(
@@ -1022,12 +2061,11 @@ apiRouter.delete(
       res.status(404).json({ error: 'Student not found.' });
       return;
     }
-    if (!(await verifySectionAccess(existing.SectionID, user, res))) return;
 
     const reason = (req.body?.reason as string | undefined) || (req.query.reason as string | undefined);
     if (!reason || reason.trim().length < 3) {
       res.status(400).json({
-        error: 'A valid reason (at least 3 characters) is required to delete a student.',
+        error: 'A valid reason (at least 3 characters) is required to archive a student.',
       });
       return;
     }
@@ -1037,20 +2075,19 @@ apiRouter.delete(
     ]);
 
     await recordLog({
-      teacherId: user.role === 'teacher' ? user.id : null,
-      adminId: user.role === 'admin' ? user.id : null,
+      adminId: admin.id,
       reason: reason.trim(),
       actionType: 'DELETE',
       affectedTable: 'Student',
       affectedRecordId: studentId,
-      status: user.role === 'admin' ? 'Approved' : 'Pending',
+      status: 'Approved',
     });
 
-    res.json({ ok: true, pendingReview: user.role === 'teacher' });
+    res.json({ ok: true });
   })
 );
 
-// ==================== ASSESSMENTS, STUDENT SCORES & ATTENDANCE (LAYER 3) ====================
+// ==================== ASSESSMENTS, STUDENT SCORES & ATTENDANCE (TEACHER WRITE, ADMIN READ-ONLY) ====================
 
 apiRouter.get(
   '/assessments',
@@ -1096,9 +2133,9 @@ apiRouter.get(
 
 apiRouter.post(
   '/assessments',
-  requireAuth,
+  requireTeacher,
   asyncRoute(async (req, res) => {
-    const user = req.authUser!;
+    const teacher = req.authUser!;
     const { subjectId, title, maxScore, assessmentType, reason } = req.body as {
       subjectId?: number;
       title?: string;
@@ -1112,15 +2149,13 @@ apiRouter.post(
       return;
     }
 
-    if (user.role === 'teacher') {
-      const teaches = await db.queryOne(
-        'SELECT "SectionSubjectID" FROM "SectionSubject" WHERE "SubjectID" = ? AND "TeacherID" = ? LIMIT 1',
-        [Number(subjectId), user.id]
-      );
-      if (!teaches) {
-        res.status(403).json({ error: 'Access denied: you do not teach this subject.' });
-        return;
-      }
+    const teaches = await db.queryOne(
+      'SELECT "SectionSubjectID" FROM "SectionSubject" WHERE "SubjectID" = ? AND "TeacherID" = ? LIMIT 1',
+      [Number(subjectId), teacher.id]
+    );
+    if (!teaches) {
+      res.status(403).json({ error: 'Access denied: you do not teach this subject.' });
+      return;
     }
 
     const info = await db.execute(
@@ -1129,18 +2164,141 @@ apiRouter.post(
     );
 
     await recordLog({
-      teacherId: user.role === 'teacher' ? user.id : null,
-      adminId: user.role === 'admin' ? user.id : null,
+      teacherId: teacher.id,
       reason: reason?.trim() || `Created assessment ${title.trim()}`,
       actionType: 'ADD',
       affectedTable: 'Assessment',
       affectedRecordId: info.insertId,
-      status: user.role === 'admin' ? 'Approved' : 'Pending',
+      status: 'Logged',
     });
 
     res.status(201).json(
       await db.queryOne('SELECT * FROM "Assessment" WHERE "AssessmentID" = ?', [info.insertId])
     );
+  })
+);
+
+apiRouter.put(
+  '/assessments/:id',
+  requireTeacher,
+  asyncRoute(async (req, res) => {
+    const teacher = req.authUser!;
+    const assessmentId = Number(req.params.id);
+    const { title, maxScore, assessmentType, reason } = req.body as {
+      title?: string;
+      maxScore?: number;
+      assessmentType?: string;
+      reason?: string;
+    };
+
+    const existing = await db.queryOne<{
+      AssessmentID: number;
+      SubjectID: number;
+      Title: string;
+    }>('SELECT "AssessmentID", "SubjectID", "Title" FROM "Assessment" WHERE "AssessmentID" = ?', [
+      assessmentId,
+    ]);
+    if (!existing) {
+      res.status(404).json({ error: 'Assessment not found.' });
+      return;
+    }
+
+    const teaches = await db.queryOne(
+      'SELECT "SectionSubjectID" FROM "SectionSubject" WHERE "SubjectID" = ? AND "TeacherID" = ? LIMIT 1',
+      [existing.SubjectID, teacher.id]
+    );
+    if (!teaches) {
+      res.status(403).json({ error: 'Access denied: you do not teach this subject.' });
+      return;
+    }
+
+    if (!title?.trim() || !maxScore || Number(maxScore) <= 0 || !assessmentType?.trim()) {
+      res.status(400).json({ error: 'Title, type, and positive max score are required.' });
+      return;
+    }
+
+    const highestScore = await db.queryOne<{ max_sc: number | null }>(
+      'SELECT MAX("Score") AS max_sc FROM "StudentScore" WHERE "AssessmentID" = ?',
+      [assessmentId]
+    );
+    if (highestScore?.max_sc !== null && highestScore?.max_sc !== undefined && Number(maxScore) < Number(highestScore.max_sc)) {
+      res.status(400).json({
+        error: `Max score cannot be lower than an already recorded score (${highestScore.max_sc}).`,
+      });
+      return;
+    }
+
+    await db.execute(
+      'UPDATE "Assessment" SET "Title" = ?, "MaxScore" = ?, "AssessmentType" = ? WHERE "AssessmentID" = ?',
+      [title.trim(), Number(maxScore), assessmentType.trim(), assessmentId]
+    );
+
+    await recordLog({
+      teacherId: teacher.id,
+      reason: reason?.trim() || `Updated assessment ${title.trim()}`,
+      actionType: 'EDIT',
+      affectedTable: 'Assessment',
+      affectedRecordId: assessmentId,
+      status: 'Logged',
+    });
+
+    res.json(await db.queryOne('SELECT * FROM "Assessment" WHERE "AssessmentID" = ?', [assessmentId]));
+  })
+);
+
+apiRouter.delete(
+  '/assessments/:id',
+  requireTeacher,
+  asyncRoute(async (req, res) => {
+    const teacher = req.authUser!;
+    const assessmentId = Number(req.params.id);
+    const reason = (req.body?.reason as string | undefined) || (req.query.reason as string | undefined);
+
+    const existing = await db.queryOne<{ AssessmentID: number; SubjectID: number; Title: string }>(
+      'SELECT "AssessmentID", "SubjectID", "Title" FROM "Assessment" WHERE "AssessmentID" = ?',
+      [assessmentId]
+    );
+    if (!existing) {
+      res.status(404).json({ error: 'Assessment not found.' });
+      return;
+    }
+
+    const teaches = await db.queryOne(
+      'SELECT "SectionSubjectID" FROM "SectionSubject" WHERE "SubjectID" = ? AND "TeacherID" = ? LIMIT 1',
+      [existing.SubjectID, teacher.id]
+    );
+    if (!teaches) {
+      res.status(403).json({ error: 'Access denied: you do not teach this subject.' });
+      return;
+    }
+
+    const graded = await db.queryOne<{ c: number }>(
+      'SELECT COUNT(*) AS c FROM "StudentScore" WHERE "AssessmentID" = ?',
+      [assessmentId]
+    );
+    if ((graded?.c ?? 0) > 0) {
+      res.status(400).json({
+        error: 'Cannot delete an assessment that already has recorded student scores.',
+      });
+      return;
+    }
+
+    if (!reason || reason.trim().length < 3) {
+      res.status(400).json({ error: 'A valid reason (at least 3 characters) is required.' });
+      return;
+    }
+
+    await db.execute('DELETE FROM "Assessment" WHERE "AssessmentID" = ?', [assessmentId]);
+    await recordLog({
+      teacherId: teacher.id,
+      reason: reason.trim(),
+      actionType: 'DELETE',
+      affectedTable: 'Assessment',
+      affectedRecordId: assessmentId,
+      status: 'Logged',
+    });
+
+    res.json({ ok: true });
   })
 );
 
@@ -1169,7 +2327,7 @@ apiRouter.get(
 
     if (user.role === 'teacher') {
       conditions.push(
-        'EXISTS (SELECT 1 FROM "SectionSubject" ss WHERE ss."SectionID" = st."SectionID" AND ss."TeacherID" = ?)'
+        'EXISTS (SELECT 1 FROM "SectionSubject" ss WHERE ss."SectionID" = st."SectionID" AND ss."SubjectID" = a."SubjectID" AND ss."TeacherID" = ?)'
       );
       args.push(user.id);
     }
@@ -1226,9 +2384,9 @@ apiRouter.get(
 
 apiRouter.post(
   '/scores',
-  requireAuth,
+  requireTeacher,
   asyncRoute(async (req, res) => {
-    const user = req.authUser!;
+    const teacher = req.authUser!;
     const { assessmentId, studentId, score, remarks, reason } = req.body as {
       assessmentId?: number;
       studentId?: number;
@@ -1237,8 +2395,9 @@ apiRouter.post(
       reason?: string;
     };
 
-    if (!assessmentId || !studentId || score === undefined || Number(score) < 0) {
-      res.status(400).json({ error: 'Assessment, student, and non-negative score are required.' });
+    const numericScore = Number(score);
+    if (!assessmentId || !studentId || score === undefined || Number.isNaN(numericScore) || numericScore < 0) {
+      res.status(400).json({ error: 'Assessment, student, and non-negative numeric score are required.' });
       return;
     }
 
@@ -1250,14 +2409,28 @@ apiRouter.post(
       res.status(404).json({ error: 'Student not found.' });
       return;
     }
-    if (!(await verifySectionAccess(st.SectionID, user, res))) return;
 
-    const assessment = await db.queryOne<{ AssessmentID: number; Title: string; MaxScore: number }>(
-      'SELECT "AssessmentID", "Title", "MaxScore" FROM "Assessment" WHERE "AssessmentID" = ?',
-      [Number(assessmentId)]
-    );
+    const assessment = await db.queryOne<{
+      AssessmentID: number;
+      SubjectID: number;
+      Title: string;
+      MaxScore: number;
+    }>('SELECT "AssessmentID", "SubjectID", "Title", "MaxScore" FROM "Assessment" WHERE "AssessmentID" = ?', [
+      Number(assessmentId),
+    ]);
     if (!assessment) {
       res.status(404).json({ error: 'Assessment not found.' });
+      return;
+    }
+
+    if (!(await verifySectionSubjectAccess(st.SectionID, assessment.SubjectID, teacher.id, res))) {
+      return;
+    }
+
+    if (numericScore > Number(assessment.MaxScore)) {
+      res.status(400).json({
+        error: `Score cannot exceed the assessment max score of ${assessment.MaxScore}.`,
+      });
       return;
     }
 
@@ -1267,25 +2440,24 @@ apiRouter.post(
     );
 
     if (existingScore) {
-      if (user.role === 'teacher' && (!reason || reason.trim().length < 3)) {
+      if (!reason || reason.trim().length < 3) {
         res.status(400).json({
           error: 'A valid reason (at least 3 characters) is required when editing a grade score.',
         });
         return;
       }
       await db.execute('UPDATE "StudentScore" SET "Score" = ?, "Remarks" = ? WHERE "ScoreID" = ?', [
-        Number(score),
+        numericScore,
         remarks?.trim() || null,
         existingScore.ScoreID,
       ]);
       await recordLog({
-        teacherId: user.role === 'teacher' ? user.id : null,
-        adminId: user.role === 'admin' ? user.id : null,
-        reason: reason?.trim() || `Updated score on ${assessment.Title}`,
+        teacherId: teacher.id,
+        reason: reason.trim(),
         actionType: 'EDIT',
         affectedTable: 'StudentScore',
         affectedRecordId: existingScore.ScoreID,
-        status: user.role === 'admin' ? 'Approved' : 'Pending',
+        status: 'Pending',
       });
       res.json(
         await db.queryOne('SELECT * FROM "StudentScore" WHERE "ScoreID" = ?', [
@@ -1297,16 +2469,15 @@ apiRouter.post(
 
     const info = await db.execute(
       'INSERT INTO "StudentScore" ("AssessmentID", "StudentID", "Score", "Remarks") VALUES (?, ?, ?, ?)',
-      [Number(assessmentId), Number(studentId), Number(score), remarks?.trim() || null]
+      [Number(assessmentId), Number(studentId), numericScore, remarks?.trim() || null]
     );
     await recordLog({
-      teacherId: user.role === 'teacher' ? user.id : null,
-      adminId: user.role === 'admin' ? user.id : null,
+      teacherId: teacher.id,
       reason: reason?.trim() || `Recorded score on ${assessment.Title}`,
       actionType: 'ADD',
       affectedTable: 'StudentScore',
       affectedRecordId: info.insertId,
-      status: user.role === 'admin' ? 'Approved' : 'Pending',
+      status: 'Logged',
     });
     res
       .status(201)
@@ -1316,9 +2487,9 @@ apiRouter.post(
 
 apiRouter.put(
   '/scores/:id',
-  requireAuth,
+  requireTeacher,
   asyncRoute(async (req, res) => {
-    const user = req.authUser!;
+    const teacher = req.authUser!;
     const scoreId = Number(req.params.id);
     const { score, remarks, reason } = req.body as {
       score?: number;
@@ -1326,10 +2497,17 @@ apiRouter.put(
       reason?: string;
     };
 
-    const existing = await db.queryOne<{ ScoreID: number; StudentID: number; SectionID: number }>(
-      `SELECT sc."ScoreID", sc."StudentID", st."SectionID"
+    const existing = await db.queryOne<{
+      ScoreID: number;
+      StudentID: number;
+      SectionID: number;
+      SubjectID: number;
+      MaxScore: number;
+    }>(
+      `SELECT sc."ScoreID", sc."StudentID", st."SectionID", a."SubjectID", a."MaxScore"
        FROM "StudentScore" sc
        JOIN "Student" st ON st."StudentID" = sc."StudentID"
+       JOIN "Assessment" a ON a."AssessmentID" = sc."AssessmentID"
        WHERE sc."ScoreID" = ?`,
       [scoreId]
     );
@@ -1337,33 +2515,41 @@ apiRouter.put(
       res.status(404).json({ error: 'Score record not found.' });
       return;
     }
-    if (!(await verifySectionAccess(existing.SectionID, user, res))) return;
+    if (!(await verifySectionSubjectAccess(existing.SectionID, existing.SubjectID, teacher.id, res))) {
+      return;
+    }
 
-    if (user.role === 'teacher' && (!reason || reason.trim().length < 3)) {
+    if (!reason || reason.trim().length < 3) {
       res.status(400).json({
         error: 'A valid reason (at least 3 characters) is required to edit a grade.',
       });
       return;
     }
-    if (score === undefined || Number(score) < 0) {
+    const numericScore = Number(score);
+    if (score === undefined || Number.isNaN(numericScore) || numericScore < 0) {
       res.status(400).json({ error: 'Valid non-negative score is required.' });
+      return;
+    }
+    if (numericScore > Number(existing.MaxScore)) {
+      res.status(400).json({
+        error: `Score cannot exceed the assessment max score of ${existing.MaxScore}.`,
+      });
       return;
     }
 
     await db.execute('UPDATE "StudentScore" SET "Score" = ?, "Remarks" = ? WHERE "ScoreID" = ?', [
-      Number(score),
+      numericScore,
       remarks?.trim() || null,
       scoreId,
     ]);
 
     await recordLog({
-      teacherId: user.role === 'teacher' ? user.id : null,
-      adminId: user.role === 'admin' ? user.id : null,
-      reason: reason?.trim() || 'Administrative score adjustment',
+      teacherId: teacher.id,
+      reason: reason.trim(),
       actionType: 'EDIT',
       affectedTable: 'StudentScore',
       affectedRecordId: scoreId,
-      status: user.role === 'admin' ? 'Approved' : 'Pending',
+      status: 'Pending',
     });
 
     res.json(await db.queryOne('SELECT * FROM "StudentScore" WHERE "ScoreID" = ?', [scoreId]));
@@ -1372,15 +2558,20 @@ apiRouter.put(
 
 apiRouter.delete(
   '/scores/:id',
-  requireAuth,
+  requireTeacher,
   asyncRoute(async (req, res) => {
-    const user = req.authUser!;
+    const teacher = req.authUser!;
     const scoreId = Number(req.params.id);
 
-    const existing = await db.queryOne<{ ScoreID: number; SectionID: number }>(
-      `SELECT sc."ScoreID", st."SectionID"
+    const existing = await db.queryOne<{
+      ScoreID: number;
+      SectionID: number;
+      SubjectID: number;
+    }>(
+      `SELECT sc."ScoreID", st."SectionID", a."SubjectID"
        FROM "StudentScore" sc
        JOIN "Student" st ON st."StudentID" = sc."StudentID"
+       JOIN "Assessment" a ON a."AssessmentID" = sc."AssessmentID"
        WHERE sc."ScoreID" = ?`,
       [scoreId]
     );
@@ -1388,7 +2579,9 @@ apiRouter.delete(
       res.status(404).json({ error: 'Score record not found.' });
       return;
     }
-    if (!(await verifySectionAccess(existing.SectionID, user, res))) return;
+    if (!(await verifySectionSubjectAccess(existing.SectionID, existing.SubjectID, teacher.id, res))) {
+      return;
+    }
 
     const reason = (req.body?.reason as string | undefined) || (req.query.reason as string | undefined);
     if (!reason || reason.trim().length < 3) {
@@ -1401,13 +2594,12 @@ apiRouter.delete(
     await db.execute('DELETE FROM "StudentScore" WHERE "ScoreID" = ?', [scoreId]);
 
     await recordLog({
-      teacherId: user.role === 'teacher' ? user.id : null,
-      adminId: user.role === 'admin' ? user.id : null,
+      teacherId: teacher.id,
       reason: reason.trim(),
       actionType: 'DELETE',
       affectedTable: 'StudentScore',
       affectedRecordId: scoreId,
-      status: user.role === 'admin' ? 'Approved' : 'Pending',
+      status: 'Pending',
     });
 
     res.json({ ok: true });
@@ -1429,7 +2621,13 @@ apiRouter.get(
       res.status(400).json({ error: 'sectionId and subjectId are required.' });
       return;
     }
-    if (!(await verifySectionAccess(Number(sectionId), user, res))) return;
+    if (user.role === 'teacher') {
+      if (!(await verifySectionSubjectAccess(Number(sectionId), Number(subjectId), user.id, res))) {
+        return;
+      }
+    } else if (!(await verifySectionAccess(Number(sectionId), user, res))) {
+      return;
+    }
 
     const targetDate = date || new Date().toISOString().slice(0, 10);
     const rows = await db.query(
@@ -1455,9 +2653,9 @@ apiRouter.get(
 
 apiRouter.post(
   '/attendance',
-  requireAuth,
+  requireTeacher,
   asyncRoute(async (req, res) => {
-    const user = req.authUser!;
+    const teacher = req.authUser!;
     const { sectionId, subjectId, date, records } = req.body as {
       sectionId?: number;
       subjectId?: number;
@@ -1469,10 +2667,18 @@ apiRouter.post(
       res.status(400).json({ error: 'sectionId, subjectId, date, and records are required.' });
       return;
     }
-    if (!(await verifySectionAccess(Number(sectionId), user, res))) return;
+    if (!(await verifySectionSubjectAccess(Number(sectionId), Number(subjectId), teacher.id, res))) {
+      return;
+    }
 
     for (const r of records) {
       if (!['Present', 'Absent', 'Late', 'Excused'].includes(r.status)) continue;
+      const studentInSec = await db.queryOne<{ StudentID: number }>(
+        `SELECT "StudentID" FROM "Student" WHERE "StudentID" = ? AND "SectionID" = ? AND "Status" = 'Active'`,
+        [Number(r.studentId), Number(sectionId)]
+      );
+      if (!studentInSec) continue;
+
       const existing = await db.queryOne<{ AttendanceID: number }>(
         'SELECT "AttendanceID" FROM "Attendance" WHERE "StudentID" = ? AND "SubjectID" = ? AND "Date" = ?',
         [Number(r.studentId), Number(subjectId), date]
@@ -1490,8 +2696,7 @@ apiRouter.post(
       }
     }
     await recordLog({
-      teacherId: user.role === 'teacher' ? user.id : null,
-      adminId: user.role === 'admin' ? user.id : null,
+      teacherId: teacher.id,
       reason: `Saved attendance (${records.length} students) for Subject #${subjectId} on ${date}`,
       actionType: 'EDIT',
       affectedTable: 'Attendance',

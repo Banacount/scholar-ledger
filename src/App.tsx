@@ -36,7 +36,7 @@ type ActiveTab =
 
 const TAB_LABELS: Record<ActiveTab, string> = {
   overview: 'Overview',
-  sections: 'Sections',
+  sections: 'Teachers & Subjects',
   students: 'Students',
   gradebook: 'Gradebook',
   logs: 'Audit & Review',
@@ -45,13 +45,16 @@ const TAB_LABELS: Record<ActiveTab, string> = {
   'not-found': 'Page Not Found',
 };
 
+// Set to true to restore the Database Control link in the admin sidebar.
+const SHOW_DATABASE_CONTROL_MENU = false;
+
 function resolveRoute(
   pathname: string,
   searchParams: URLSearchParams,
   isAdmin: boolean
 ): {
   tab: ActiveTab;
-  gradebookSubTab: 'scores' | 'assessments' | 'attendance';
+  gradebookSubTab: 'averages' | 'scores' | 'assessments' | 'attendance';
   sectionId: number | null;
   studentId: number | null;
   logStatus: string | undefined;
@@ -72,7 +75,7 @@ function resolveRoute(
   if (secStudentsMatch) {
     return {
       tab: 'students',
-      gradebookSubTab: 'scores',
+      gradebookSubTab: 'averages',
       sectionId: Number(secStudentsMatch[1]),
       studentId,
       logStatus: undefined,
@@ -82,16 +85,16 @@ function resolveRoute(
   if (clean === '/' || clean === '/overview' || clean === '/login' || clean === '/register') {
     return {
       tab: 'overview',
-      gradebookSubTab: 'scores',
+      gradebookSubTab: 'averages',
       sectionId: null,
       studentId: null,
       logStatus: undefined,
     };
   }
-  if (clean === '/sections') {
+  if (clean === '/sections' || clean === '/faculty' || clean === '/my-subjects') {
     return {
       tab: 'sections',
-      gradebookSubTab: 'scores',
+      gradebookSubTab: 'averages',
       sectionId: null,
       studentId: null,
       logStatus: undefined,
@@ -100,13 +103,31 @@ function resolveRoute(
   if (clean === '/students') {
     return {
       tab: 'students',
-      gradebookSubTab: 'scores',
+      gradebookSubTab: 'averages',
       sectionId,
       studentId: null,
       logStatus: undefined,
     };
   }
   if (clean === '/gradebook') {
+    return {
+      tab: 'gradebook',
+      gradebookSubTab: studentId ? 'scores' : 'averages',
+      sectionId,
+      studentId,
+      logStatus: undefined,
+    };
+  }
+  if (clean === '/gradebook/averages') {
+    return {
+      tab: 'gradebook',
+      gradebookSubTab: 'averages',
+      sectionId,
+      studentId,
+      logStatus: undefined,
+    };
+  }
+  if (clean === '/gradebook/scores') {
     return {
       tab: 'gradebook',
       gradebookSubTab: 'scores',
@@ -274,7 +295,10 @@ export default function App() {
         navigate(sectionId ? `/sections/${sectionId}/students` : '/students');
         break;
       case 'gradebook':
-        navigate(sectionId ? `/gradebook?sectionId=${sectionId}` : '/gradebook');
+        navigate(sectionId ? `/gradebook/averages?sectionId=${sectionId}` : '/gradebook/averages');
+        break;
+      case 'gradebook-scores':
+        navigate(sectionId ? `/gradebook/scores?sectionId=${sectionId}` : '/gradebook/scores');
         break;
       case 'logs':
         navigate('/audit-logs');
@@ -298,9 +322,9 @@ export default function App() {
     count?: number;
   }> = [
     { id: 'overview', path: '/overview', label: 'Overview', icon: LayoutDashboard },
-    { id: 'sections', path: '/sections', label: isAdmin ? 'All Sections' : 'My Sections', icon: Layers },
-    { id: 'students', path: '/students', label: isAdmin ? 'All Students' : 'Students', icon: Users },
-    { id: 'gradebook', path: '/gradebook', label: 'Gradebook', icon: GraduationCap },
+    { id: 'sections', path: '/sections', label: isAdmin ? 'Teachers & Subjects' : 'My Subjects', icon: Layers },
+    { id: 'students', path: '/students', label: isAdmin ? 'Enrollment' : 'Students', icon: Users },
+    { id: 'gradebook', path: '/gradebook/averages', label: isAdmin ? 'Grades & Reports' : 'Gradebook', icon: GraduationCap },
     {
       id: 'logs',
       path: '/audit-logs',
@@ -311,7 +335,10 @@ export default function App() {
     ...(isAdmin
       ? [
           { id: 'catalog' as ActiveTab, path: '/catalog', label: 'Catalog & Faculty', icon: BookOpen },
-          { id: 'database' as ActiveTab, path: '/database', label: 'Database Control', icon: Database },
+          // Hidden from sidebar for now; route (/database), component, and API remain intact.
+          ...(SHOW_DATABASE_CONTROL_MENU
+            ? [{ id: 'database' as ActiveTab, path: '/database', label: 'Database Control', icon: Database }]
+            : []),
         ]
       : []),
   ];
@@ -436,7 +463,11 @@ export default function App() {
                 /
               </span>
               <h1 className="font-display font-semibold text-slate-900 truncate">
-                {TAB_LABELS[activeTab]}
+                {activeTab === 'sections'
+                  ? isAdmin
+                    ? 'Teachers & Subjects'
+                    : 'My Subjects'
+                  : TAB_LABELS[activeTab]}
               </h1>
             </div>
           </div>
@@ -495,10 +526,10 @@ export default function App() {
               user={user}
               initialSubTab={route.gradebookSubTab}
               onSubTabChange={(sub) => {
-                const suffix = sub === 'scores' ? '' : `/${sub}`;
+                const suffix = sub === 'averages' ? '/averages' : `/${sub}`;
                 const qs = new URLSearchParams();
                 if (route.sectionId) qs.set('sectionId', String(route.sectionId));
-                if (route.studentId) qs.set('studentId', String(route.studentId));
+                if (route.studentId && sub === 'scores') qs.set('studentId', String(route.studentId));
                 const query = qs.toString() ? `?${qs.toString()}` : '';
                 navigate(`/gradebook${suffix}${query}`);
               }}

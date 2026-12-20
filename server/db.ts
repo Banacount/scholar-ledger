@@ -603,13 +603,15 @@ export async function seedIfEmpty(): Promise<void> {
   }
 
   const courseSubjects: Array<[number, number]> = [
-    [1, 1], [1, 2], [1, 3], [1, 4], [1, 5], [1, 6], [1, 7],
-    [2, 1], [2, 3], [2, 4], [2, 8],
-    [3, 5], [3, 8],
-    [4, 9],
-    [5, 10],
-    [6, 10],
-    [9, 11],
+    [1, 1], [1, 2], [1, 3], [1, 4], [1, 5], [1, 6], [1, 7], // BSIT
+    [2, 1], [2, 3], [2, 4], [2, 8],                         // BSCS
+    [3, 5], [3, 8],                                         // BSIS
+    [4, 9],                                                 // BSEMC
+    [5, 10],                                                // BSCpE
+    [6, 10],                                                // BSECE
+    [7, 11],                                                // BSEE
+    [8, 10],                                                // BSCE
+    [9, 8], [9, 11],                                        // BSArch
   ];
   for (const [cid, sid] of courseSubjects) {
     await db.execute('INSERT INTO "CourseSubject" ("CourseID", "SubjectID") VALUES (?, ?)', [
@@ -665,28 +667,32 @@ export async function seedIfEmpty(): Promise<void> {
     await db.execute('INSERT INTO "Section" ("CourseID", "SectionName") VALUES (?, ?)', [cid, name]);
   }
 
-  const sectionSubjects: Array<[number, number, number]> = [
-    [1, 1, 1],
-    [1, 2, 1],
-    [1, 3, 1],
-    [1, 4, 1],
-    [1, 5, 1],
-    [2, 6, 2],
-    [2, 7, 2],
-    [3, 1, 3],
-    [4, 8, 4],
-    [5, 9, 5],
-    [6, 10, 6],
-    [7, 11, 7],
-    [8, 10, 8],
-    [9, 8, 9],
-    [10, 11, 1],
-  ];
-  for (const [secId, subId, tId] of sectionSubjects) {
-    await db.execute(
-      'INSERT INTO "SectionSubject" ("SectionID", "SubjectID", "TeacherID") VALUES (?, ?, ?)',
-      [secId, subId, tId]
-    );
+  // Teacher -> Subject mapping (each subject automatically applies to all courses/sections taking it)
+  const subjectTeacherMap: Record<number, number> = {
+    1: 1,  // Programming -> Maria Reyes (BSIT, BSCS)
+    3: 1,  // Data Structures -> Maria Reyes (BSIT, BSCS)
+    6: 2,  // Web Systems -> Joseph Cruz (BSIT)
+    7: 2,  // Networking -> Joseph Cruz (BSIT)
+    2: 3,  // Fundamentals of Database Systems -> Rhea Santos (BSIT)
+    5: 3,  // Database Systems -> Rhea Santos (BSIT, BSIS)
+    4: 4,  // Discrete Math -> Carlo Bautista (BSIT, BSCS)
+    8: 5,  // Calculus 1 -> Jennifer Villanueva (BSCS, BSIS, BSArch)
+    9: 6,  // Tech Writing -> Paolo Mendoza (BSEMC)
+    10: 7, // Physics -> Katrina Ramos (BSCpE, BSECE, BSCE)
+    11: 8, // Philippine History -> Mark Flores (BSEE, BSArch)
+  };
+  for (let secIdx = 0; secIdx < sections.length; secIdx++) {
+    const sectionId = secIdx + 1;
+    const [courseId] = sections[secIdx];
+    for (const [csCourseId, subId] of courseSubjects) {
+      if (csCourseId !== courseId) continue;
+      const teacherId = subjectTeacherMap[subId];
+      if (!teacherId) continue;
+      await db.execute(
+        'INSERT INTO "SectionSubject" ("SectionID", "SubjectID", "TeacherID") VALUES (?, ?, ?)',
+        [sectionId, subId, teacherId]
+      );
+    }
   }
 
   const students: Array<[number, string, string, string]> = [
@@ -732,17 +738,24 @@ export async function seedIfEmpty(): Promise<void> {
 
   const scores: Array<[number, number, number, string | null]> = [
     [1, 1, 18, 'Complete test cases'],
-    [2, 1, 42, 'Take-home pending review'],
-    [1, 2, 15, 'Missing Activity 1, Quiz 2'],
+    [2, 1, 42, 'Strong implementation'],
+    [4, 1, 91, 'Well-normalized ERD'],
+    [1, 2, 15, 'Minor syntax issues'],
     [3, 2, 27, null],
-    [4, 3, 88, 'Missing Documentation, Peer form'],
+    [2, 2, 31, 'Needs practice on tree traversal'],
+    [4, 3, 88, 'Missing peer form'],
+    [3, 3, 19, 'Review truth tables'],
+    [1, 3, 14, 'Missed edge cases'],
     [5, 4, 45, null],
+    [6, 4, 18, 'Accurate CIDR blocks'],
     [6, 5, 16, 'Missing Lab report 1'],
-    [1, 6, 47, null],
-    [7, 7, 34, 'Missing Problem Set 2, 3'],
+    [5, 5, 34, 'Late submission'],
+    [1, 6, 17, 'Solid practical output'],
+    [7, 7, 34, 'Missing Problem Set 2'],
     [8, 8, 9, null],
-    [9, 9, 38, 'Missing Lab 1 report'],
-    [10, 10, 17, 'Missing Reflection'],
+    [9, 9, 38, 'Clear methodology'],
+    [10, 10, 17, 'Missing citation'],
+    [10, 13, 18, 'Insightful analysis'],
   ];
   for (const [assId, stuId, score, remarks] of scores) {
     await db.execute(
@@ -752,14 +765,15 @@ export async function seedIfEmpty(): Promise<void> {
   }
 
   const attendanceRows: Array<[number, number, string, string]> = [
-    [1, 2, '2026-10-01', 'Present'],
-    [2, 2, '2026-10-01', 'Late'],
-    [3, 2, '2026-10-01', 'Present'],
-    [1, 2, '2026-10-03', 'Present'],
-    [2, 2, '2026-10-03', 'Absent'],
-    [3, 2, '2026-10-03', 'Excused'],
+    [1, 1, '2026-10-01', 'Present'],
+    [2, 1, '2026-10-01', 'Late'],
+    [3, 1, '2026-10-01', 'Present'],
+    [1, 1, '2026-10-03', 'Present'],
+    [2, 1, '2026-10-03', 'Absent'],
+    [3, 1, '2026-10-03', 'Excused'],
     [4, 6, '2026-10-02', 'Present'],
     [5, 6, '2026-10-02', 'Absent'],
+    [13, 11, '2026-10-02', 'Present'],
   ];
   for (const [stuId, subId, date, status] of attendanceRows) {
     await db.execute(
@@ -769,16 +783,16 @@ export async function seedIfEmpty(): Promise<void> {
   }
 
   const logs: Array<[number | null, number | null, string, string, string, number, string, string]> = [
-    [1, 1, 'Corrected score', 'EDIT', 'StudentScore', 2, '2026-09-01 09:15:00', 'Approved'],
-    [2, 1, 'Student dropped', 'DELETE', 'Student', 14, '2026-09-03 10:40:00', 'Approved'],
-    [3, 2, 'Late enrollee', 'ADD', 'Student', 6, '2026-09-04 14:05:00', 'Approved'],
-    [4, 2, 'Wrong student encoded', 'EDIT', 'StudentScore', 9, '2026-09-08 11:20:00', 'Rejected'],
-    [5, 3, 'Section merge', 'DELETE', 'Section', 5, '2026-09-10 15:45:00', 'Rejected'],
-    [6, 3, 'Lab result encoded', 'ADD', 'StudentScore', 11, '2026-09-15 08:30:00', 'Approved'],
-    [7, null, 'Fix surname spelling', 'EDIT', 'Student', 10, '2026-09-29 13:00:00', 'Pending'],
-    [8, null, 'Match registrar format', 'EDIT', 'Student', 11, '2026-09-30 10:10:00', 'Pending'],
-    [9, null, 'Student transferred', 'DELETE', 'Student', 12, '2026-10-01 09:50:00', 'Pending'],
-    [1, null, 'New section opened', 'ADD', 'Section', 10, '2026-10-02 16:25:00', 'Pending'],
+    [1, 1, 'Corrected exam score after recheck', 'EDIT', 'StudentScore', 2, '2026-09-01 09:15:00', 'Approved'],
+    [null, 1, 'Archived withdrawn student', 'DELETE', 'Student', 12, '2026-09-03 10:40:00', 'Approved'],
+    [null, 2, 'Enrolled transferee into CS1A', 'ADD', 'Student', 6, '2026-09-04 14:05:00', 'Approved'],
+    [4, 2, 'Wrong student encoded', 'EDIT', 'StudentScore', 15, '2026-09-08 11:20:00', 'Rejected'],
+    [null, 3, 'Opened ARCH2A section for term', 'ADD', 'Section', 10, '2026-09-10 15:45:00', 'Approved'],
+    [6, 3, 'Lab result encoded', 'ADD', 'StudentScore', 17, '2026-09-15 08:30:00', 'Approved'],
+    [7, null, 'Recheck quiz score key item #4', 'EDIT', 'StudentScore', 18, '2026-09-29 13:00:00', 'Pending'],
+    [2, null, 'Late submission penalty adjusted', 'EDIT', 'StudentScore', 13, '2026-09-30 10:10:00', 'Pending'],
+    [1, null, 'Added bonus test case credit', 'EDIT', 'StudentScore', 1, '2026-10-01 09:50:00', 'Pending'],
+    [1, null, 'Practical exam rubric update', 'EDIT', 'StudentScore', 4, '2026-10-02 16:25:00', 'Pending'],
   ];
   for (const [tId, aId, reason, action, table, recId, ts, status] of logs) {
     await db.execute(

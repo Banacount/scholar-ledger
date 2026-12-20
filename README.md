@@ -25,17 +25,17 @@ Designed to run locally out of the box with **SQLite fallback**, connect seamles
 
 ## Features
 
-- **Role-Based Workspaces**
-  - **Teachers** only see and manage sections, students, assessments, scores, and attendance linked to them via `SectionSubject`.
-  - **Administrators** have system-wide visibility across all sections, catalog directories, faculty assignments, audit reviews, and direct database controls.
-- **4-Layer Academic Management**
-  - **Catalog:** Courses, Subjects, Course-Subject mappings, and Teachers.
-  - **Sections:** Class sections with course and teacher-subject links.
-  - **Students:** Enroll, transfer, sort, search, export CSV, and soft-archive students.
-  - **Gradebook & Attendance:** Create assessments (`Quiz`, `Exam`, `Project`, `Assignment`), record/edit scores with remarks, and take per-subject daily attendance (`Present`, `Absent`, `Late`, `Excused`).
+- **Role-Based School Responsibilities**
+  - **Admin / Registrar** manages **Catalog** (courses, subjects, curriculum mappings, teacher accounts), **Sections & Teaching Loads**, **Student Enrollment** (enroll, edit, transfer, archive, restore), **Audit Reviews**, and **Direct Database Control** (`/database`). In the Gradebook, Admins have **read-only oversight** and cannot create assessments, alter grades, or mark attendance through the UI or API.
+  - **Teachers** have read-only access to their assigned classes and enrolled students, and exclusively manage **Assessments**, **Student Scores** (strictly bounded by `0 ≤ score ≤ MaxScore`), and **Daily Attendance** for the `SectionSubject` pairs assigned to them.
+- **4-Layer Academic Management & Grade Averages**
+  - **Catalog:** Courses, Subjects, Course-Subject mappings, and Teacher accounts.
+  - **Sections:** Class sections with course and teacher-subject teaching loads.
+  - **Enrollment:** Enroll, transfer, sort, search, export CSV, soft-archive, and restore students.
+  - **Grades & Reports:** View **Student Averages** (equal-weight mean of per-subject averages), equivalent grades (`1.00`–`5.00`), academic standing (`Passed` / `At Risk` / `No Grades`), attendance rate, and individual **Report Cards** alongside raw scores, assessments, and daily attendance logs.
 - **Accountability & Audit Trail**
   - Sensitive edits and deletions require a documented reason (minimum 3 characters).
-  - Teacher mutations are queued in `Log` as `Pending` for Admin review; Student deletions soft-archive the record so Admins can restore it with one click if rejected.
+  - Teacher grade edits/deletions are queued in `Log` as `Pending` for Admin review; Admin student archives preserve grade and attendance history so records can be restored cleanly.
 - **Admin Database Control Panel (`/database`)**
   - Inspect all 12 tables, add/edit/delete rows directly, run single-statement SQL queries, view recent change logs, and clear or reset-and-reseed the database.
 - **Zero-Config Local Mode + Neon PostgreSQL**
@@ -129,23 +129,27 @@ You can click the **Quick Demo Access** cards on the login page or enter these m
 
 ## How the System Works
 
-### 1. Authentication & Role Scoping
+### 1. Authentication & Role Separation
 - Passwords are salted and hashed using `crypto.scryptSync`. (Pre-seeded sample SQL placeholders such as `hash_T01` / `hash_A01` are also supported for `teacher123` / `admin123`.)
 - Signing in issues a signed stateless **HMAC-SHA256 Bearer token** stored in `localStorage`, making the backend compatible with serverless platforms like Vercel.
-- **Teachers** can only query or mutate sections where they appear in `SectionSubject`, and can only view their own entries in **My Audit Log**.
-- **Admins** have unrestricted access to all sections, students, grades, catalog setup, log reviews, and **Database Control**.
+- **Admin / Registrar (`requireAdmin`):** Owns school setup, teacher account creation, section management, teaching load assignments, enrollment/transfers/archiving, audit review, and `/database` control. Grade/assessment/attendance write endpoints return `403 Forbidden` for Admins.
+- **Teacher (`requireTeacher`):** Read-only on assigned sections and enrolled students. Exclusively manages assessments, student scores (`0 ≤ score ≤ MaxScore`), and daily attendance strictly scoped to their assigned `SectionSubject` pairs.
 
-### 2. How Audit Logging & Admin Review Work
+### 2. Grade Average & Standing Computation
+- **Per-Subject Average:** `SUM(Score) / SUM(MaxScore) × 100` (rounded to 1 decimal place).
+- **Overall Student Average:** Equal-weight mean of all per-subject averages with at least one graded assessment.
+- **Equivalent Grade Scale:** `96–100: 1.00`, `92–95.9: 1.25`, `87–91.9: 1.50`, `82–86.9: 1.75`, `77–81.9: 2.00`, `72–76.9: 2.25`, `67–71.9: 2.50`, `63–66.9: 2.75`, `60–62.9: 3.00`, `<60: 5.00`.
+- **Academic Standing:** `Passed` (`≥ 60%`), `At Risk` (`< 60%`), or `No Grades`.
+- **Attendance Rate:** `(Present + Late + Excused) / total sessions × 100` (computed separately from scores to avoid double-counting).
+
+### 3. How Audit Logging & Admin Review Work
 - **Immediate Execution + Accountability:** Every create, update, and delete operation executes immediately against the database and records a row in the `Log` table.
 - **Pending vs. Approved Status:**
-  - Actions performed by an **Admin** are logged as `Approved`.
-  - Sensitive actions performed by a **Teacher** (creating sections/students/assessments, editing or deleting scores, deleting sections or students) require a written `Reason` (at least 3 characters for deletions and grade edits) and are logged as `Pending`.
-  - Routine events (`LOGIN`, `REGISTER`, `Attendance` saves, `CLEANUP`) are logged as `Logged`.
-- **Soft Delete & Automatic Rollback for Students:**
-  - Deleting a student (`DELETE /api/students/:id`) sets `Student.Status = 'Archived'` instead of permanently deleting the row, preserving grade and attendance history.
-  - When an Admin **Approves** a `Pending` student deletion, `Student.Status` transitions to `'Deleted'`.
-  - When an Admin **Rejects** a `Pending` student deletion, the student is **automatically restored** to `'Active'`.
-  - When an Admin **Rejects** a `Pending` student addition, the student is **automatically archived** (`'Archived'`).
+  - Administrative operations performed by an **Admin** are logged as `Approved`.
+  - Grade edits and deletions performed by a **Teacher** require a written `Reason` (at least 3 characters) and are logged as `Pending` for Admin review.
+  - Routine events (`LOGIN`, `REGISTER`, assessment creation/updates, `Attendance` saves, `CLEANUP`) are logged as `Logged`.
+- **Soft Archive & Restore for Students:**
+  - Archiving a student (`DELETE /api/students/:id`) sets `Student.Status = 'Archived'` instead of permanently deleting the row, preserving grade and attendance history. Admins can filter by status (`Active`, `Archived`, `Deleted`, `All`) and restore archived students from the Edit modal.
 - **Log Capacity Maintenance:**
   - Admins can set a log threshold (default `50`) and prune old non-pending or system (`Logged`) entries without ever deleting `Pending` review items.
 
@@ -153,38 +157,33 @@ You can click the **Quick Demo Access** cards on the login page or enter these m
 
 ## Step-by-Step Tutorials
 
-### Tutorial 1: Teacher Workflow
-1. **Sign in** as `maria.reyes@sample.ph` (`teacher123`), or click **New teacher? Register** to create a fresh teacher account.
-2. **Manage Sections (`/sections`):**
-   - View the sections assigned to you (`IT2R2`, `ARCH2A`).
-   - Click **New Section** to open a section under an existing Course (you are automatically assigned via `SectionSubject`).
-   - Click **View Students** on any section card to jump straight to that section's roster.
-3. **Enroll & Update Students (`/students`):**
-   - Click **Enroll Student** to add a student to one of your sections.
-   - Use **Edit** to update a student's name/email or transfer them to another section you handle.
-   - Use **Archive** to remove a student — you will be prompted for a mandatory **Reason** (e.g., `"Transferred to another campus"`).
-4. **Create Assessments, Grade & Take Attendance (`/gradebook`):**
-   - Switch to **Assessments** (`/gradebook/assessments`) -> click **New Assessment**, choose a subject you teach, enter a title, type, and `MaxScore`.
-   - Switch to **Scores** (`/gradebook`) -> click **Record Score** to grade a student, or **Edit** / **Delete** an existing score (edits and deletions by teachers require a written reason).
-   - Switch to **Attendance** (`/gradebook/attendance`) -> pick a Section, Subject, and Date, mark each student `Present`, `Late`, `Absent`, or `Excused`, and click **Save Attendance**.
-5. **Track Your Changes (`/audit-logs`):**
-   - Open **My Audit Log** in the sidebar to see which of your submitted changes are `Pending`, `Approved`, or `Rejected`.
+### Tutorial 1: Admin / Registrar Workflow
+1. **Sign in** as **Rafael Lim** (`rafael.lim@sample.ph` / `admin123`).
+2. **Manage the Academic Catalog (`/catalog`):**
+   - Add **Courses**, **Subjects**, map/remove subjects in **Course-Subject** curriculum mappings, and create **Teacher** accounts via **Add Teacher**.
+3. **Assign Teachers to Subjects & Manage Sections (`/sections`):**
+   - On the **Teachers & Subjects** tab, assign or remove subjects directly on each teacher (linked courses and sections update automatically).
+   - Switch to the **Class Sections** tab to open, edit, or delete sections — new sections automatically inherit the teacher assigned to each course subject.
+4. **Manage Student Enrollment (`/students`):**
+   - Enroll new students, edit details, transfer sections, filter by status (`Active`/`Archived`/`Deleted`), archive with a reason, or restore archived students.
+5. **Monitor Grades Read-Only (`/gradebook`):**
+   - Review **Student Averages**, click any student to inspect their **Report Card**, browse raw scores/assessments, and check attendance without any grade-editing controls.
+6. **Review Audit Logs (`/audit-logs`) & Direct Database Control (`/database`):**
+   - Approve or reject `Pending` teacher grade changes, prune resolved logs under **Maintenance**, or inspect/edit all 12 tables and run single-statement SQL queries in `/database`.
 
 ---
 
-### Tutorial 2: Admin Review & Direct Database Control
-1. **Sign in** as **Rafael Lim** (`rafael.lim@sample.ph` / `admin123`).
-2. **Review Teacher Changes (`/audit-logs`):**
-   - Open **Audit & Review** (defaults to the `Pending` queue).
-   - Click **Review** on any `Pending` row to inspect the actor, target record, and written reason, then click **Approve Action** or **Reject Action**.
-   - Click **Maintenance** to configure the max log threshold or clean up resolved/`Logged` entries.
-3. **Manage the Academic Catalog (`/catalog`):**
-   - Add new **Courses**, **Subjects**, map subjects to courses (`CourseSubject`), and view all **Teachers** with their section and student counts.
-4. **Direct Database Control (`/database`):**
-   - Select any of the **12 tables** from the left list to browse live rows (passwords are masked as `••••••••`).
-   - Click **Add Row**, **Edit**, or **Delete** on any row directly. (Leaving the password field as `••••••••` when editing keeps the existing password; typing a new one hashes it automatically.)
-   - Switch to the **SQL Console** tab to execute single SQL statements (use double quotes for PascalCase names in PostgreSQL, e.g., `SELECT * FROM "Student" WHERE "Status" = 'Active'`). All SQL mutations are automatically logged to `Log`.
-   - Use **Clear Academic Data** to wipe all academic/teacher records while keeping Admin accounts, or **Reset & Re-seed Defaults** to restore the sample dataset.
+### Tutorial 2: Teacher Workflow
+1. **Sign in** as `maria.reyes@sample.ph` (`teacher123`), or click **New teacher? Register** to create a fresh teacher account (an Admin must then assign a section/subject load before grading).
+2. **View My Classes (`/sections`) & Students (`/students`):**
+   - Browse the sections and enrolled students assigned to you, export CSVs, and click any student to inspect their **Report Card**.
+3. **Manage Assessments, Scores & Attendance (`/gradebook`):**
+   - **Student Averages** (`/gradebook/averages`) -> monitor per-student average %, equivalent grade, standing (`Passed` / `At Risk`), attendance %, and export CSV.
+   - **Assessments** (`/gradebook/assessments`) -> create, edit, or delete (if ungraded) assessments for subjects you teach, and enter quick scores for enrolled students.
+   - **Student Scores** (`/gradebook/scores`) -> record scores (`0 ≤ score ≤ MaxScore`), or edit/delete existing scores with a mandatory audit reason (`≥ 3` characters).
+   - **Attendance Log** (`/gradebook/attendance`) -> select a Section, Subject, and Date, mark each student `Present`, `Late`, `Absent`, or `Excused`, and click **Save Attendance**.
+4. **Track Your Changes (`/audit-logs`):**
+   - Open **My Audit Log** in the sidebar to see which of your submitted grade edits/deletions are `Pending`, `Approved`, or `Rejected`.
 
 ---
 
@@ -269,15 +268,16 @@ All table and column names use exact double-quoted PascalCase (`"Course"`, `"Cou
 | Path | Access | View |
 | :--- | :--- | :--- |
 | `/login`, `/register` | Public | Sign-in & Teacher registration |
-| `/overview` | Teacher & Admin | Metrics, section averages & recent changes |
-| `/sections` | Teacher & Admin | Section management |
-| `/students`, `/sections/:id/students` | Teacher & Admin | Student roster & soft archive |
-| `/gradebook` | Teacher & Admin | Student scores ledger |
-| `/gradebook/assessments` | Teacher & Admin | Assessment definitions |
-| `/gradebook/attendance` | Teacher & Admin | Daily attendance tracker |
+| `/overview` | Teacher & Admin | Metrics, class/school average, attendance rate & at-risk count |
+| `/sections`, `/faculty`, `/my-subjects` | Teacher & Admin | Admin: Teachers & Subjects list + Class Sections; Teacher: My Subjects view |
+| `/students`, `/sections/:id/students` | Teacher & Admin | Enrollment roster, averages & Report Card modal (Admin CRUD) |
+| `/gradebook`, `/gradebook/averages` | Teacher & Admin | Student averages, equivalent grades & standing (Admin read-only) |
+| `/gradebook/scores` | Teacher & Admin | Student scores ledger (Teacher write, Admin read-only) |
+| `/gradebook/assessments` | Teacher & Admin | Assessment definitions & quick grading (Teacher write, Admin read-only) |
+| `/gradebook/attendance` | Teacher & Admin | Daily attendance tracker (Teacher write, Admin read-only) |
 | `/audit-logs` | Teacher & Admin | Audit log & Admin approval queue |
-| `/catalog` | Admin only | Courses, subjects & faculty directory |
-| `/database` | Admin only | Direct DB table editor, SQL console & reset |
+| `/catalog` | Admin only | Courses, subjects, curriculum mappings & faculty directory |
+| `/database` | Admin only | Direct DB table editor, SQL console & reset (menu hidden in sidebar) |
 
 ### Core Backend Endpoints (`/api/*`)
 | Endpoint | Auth | Description |
@@ -285,12 +285,24 @@ All table and column names use exact double-quoted PascalCase (`"Course"`, `"Cou
 | `GET /api/health` | Public | Health check + active DB driver & target |
 | `POST /api/auth/login`, `/register` | Public | Authenticate or register a teacher |
 | `GET /api/auth/me` | Authenticated | Verify Bearer token & return current user |
-| `GET /api/dashboard` | Authenticated | Role-scoped overview metrics & summaries |
-| `GET/POST/PUT/DELETE /api/sections` | Authenticated | Section CRUD (teacher-scoped) |
-| `GET/POST/PUT/DELETE /api/students` | Authenticated | Student CRUD & soft archive (`Status = 'Archived'`) |
-| `GET/POST /api/assessments` | Authenticated | List or create subject assessments |
-| `GET/POST/PUT/DELETE /api/scores` | Authenticated | Gradebook CRUD (reason required for teacher edit/delete) |
-| `GET/POST /api/attendance` | Authenticated | Fetch or batch-save attendance for a date |
+| `GET /api/dashboard` | Authenticated | Role-scoped overview metrics, averages & attendance |
+| `POST /api/teachers` | Admin | Create a teacher account |
+| `GET /api/teacher-subjects` | Authenticated | List teachers with their managed subjects & linked courses |
+| `POST/DELETE /api/teacher-subjects` | Admin | Assign or unassign a subject for a teacher across all linked courses/sections |
+| `DELETE /api/course-subjects` | Admin | Remove a subject from a course curriculum |
+| `GET /api/sections` | Authenticated | List sections (teacher-scoped or all for Admin) |
+| `POST/PUT/DELETE /api/sections` | Admin | Manage class sections |
+| `POST/DELETE /api/section-subjects` | Admin | Assign or remove a teacher-subject teaching load |
+| `GET /api/students` | Authenticated | List students with non-inflated average & attendance |
+| `GET /api/students/:id/report` | Authenticated | Full student Report Card (per-subject averages + scores) |
+| `POST/PUT/DELETE /api/students` | Admin | Enroll, edit, transfer, archive, or restore students |
+| `GET /api/grade-summary` | Authenticated | Role-scoped table of student averages & standing |
+| `GET /api/assessments` | Authenticated | List subject assessments |
+| `POST/PUT/DELETE /api/assessments` | Teacher | Create, update, or delete ungraded assessments |
+| `GET /api/scores` | Authenticated | Read student score ledger |
+| `POST/PUT/DELETE /api/scores` | Teacher | Record, edit, or delete scores (`0 ≤ score ≤ MaxScore`, reason required) |
+| `GET /api/attendance` | Authenticated | Read attendance for a section, subject & date |
+| `POST /api/attendance` | Teacher | Batch-save attendance for a date |
 | `GET /api/logs` | Authenticated | Filtered audit logs (teacher-scoped or all for Admin) |
 | `POST /api/logs/:id/review` | Admin | Approve or reject a `Pending` log entry |
 | `GET/POST /api/logs/maintenance` | Admin | Configure threshold & prune non-pending logs |

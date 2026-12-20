@@ -111,10 +111,10 @@ export function AuthScreen({ initialMode = 'login', onModeChange, onAuthenticate
             </div>
 
             <h1 className="mt-8 font-display text-3xl font-bold tracking-tight text-slate-900 text-balance">
-              Academic records with built-in administrative accountability.
+              Academic records with clear school roles and accurate grade tracking.
             </h1>
             <p className="mt-4 text-base leading-relaxed text-slate-600">
-              Manage course sections, enrolled students, assessments, student scores, and subject attendance in one structured ledger. Every sensitive edit or deletion requires a documented reason for administrative review.
+              Separates registrar administration from classroom instruction. Administrators manage courses, faculty, sections, and student enrollment while teachers handle assessments, grades, and attendance for their assigned classes.
             </p>
 
             <div className="mt-8 border-t border-slate-200 pt-6 space-y-5">
@@ -123,22 +123,22 @@ export function AuthScreen({ initialMode = 'login', onModeChange, onAuthenticate
                   Teacher Workspace
                 </h2>
                 <p className="mt-1 text-sm text-slate-600">
-                  Scoped strictly to sections you handle. Enroll or sort students, record assessment scores, log attendance, and submit documented change reasons.
+                  Scoped to your assigned sections and subjects. Create assessments, record grades, take attendance, and view student averages with a documented audit trail.
                 </p>
               </div>
               <div>
                 <h2 className="text-sm font-semibold text-slate-900">
-                  Administrative Oversight
+                  Registrar &amp; Admin Portal
                 </h2>
                 <p className="mt-1 text-sm text-slate-600">
-                  Review teacher-submitted reasons, approve or reject flagged student deletions with automatic restoration, and maintain log capacity.
+                  Manage courses, subjects, faculty accounts, sections, and student enrollment. Review grade reports read-only and approve or reject flagged audit requests.
                 </p>
               </div>
             </div>
           </div>
 
           <div className="mt-8 border-t border-slate-200 pt-5 text-xs text-slate-500">
-            Relational Student Management System · Teacher &amp; Admin Portal
+            Student Management System · Registrar &amp; Faculty Portal
           </div>
         </div>
 

@@ -23,23 +23,21 @@ export function OverviewView({ data, loading, onNavigate }: OverviewViewProps) {
   }
 
   const isAdmin = data.role === 'admin';
+  const avgLabel = data.metrics.avgGradePct !== null ? `${data.metrics.avgGradePct}%` : '—';
+  const attLabel = data.metrics.attendanceRate !== null ? `${data.metrics.attendanceRate}%` : '—';
+
   const kpis = isAdmin
     ? [
         { label: 'Pending Reviews', value: data.metrics.pendingReviews, note: 'Awaiting decision', target: 'logs' },
-        { label: 'Active Sections', value: data.metrics.sections, note: `Across ${data.metrics.courses} courses`, target: 'sections' },
-        { label: 'Enrolled Students', value: data.metrics.students, note: `${data.metrics.teachers} faculty members`, target: 'students' },
-        {
-          label: 'Audit Log Usage',
-          value: `${data.metrics.totalLogs} / ${data.metrics.logThreshold}`,
-          note: data.metrics.totalLogs >= data.metrics.logThreshold ? 'Maintenance recommended' : 'Within log capacity',
-          target: 'logs',
-        },
+        { label: 'Enrolled Students', value: data.metrics.students, note: `${data.metrics.sections} active sections`, target: 'students' },
+        { label: 'School Avg Grade', value: avgLabel, note: `${data.metrics.atRiskStudents} at risk (<60%)`, target: 'gradebook' },
+        { label: 'Attendance Rate', value: attLabel, note: `${data.metrics.teachers} faculty members`, target: 'gradebook' },
       ]
     : [
-        { label: 'Handled Sections', value: data.metrics.sections, note: 'Assigned cohorts', target: 'sections' },
+        { label: 'My Classes', value: data.metrics.sections, note: 'Assigned sections', target: 'sections' },
         { label: 'My Students', value: data.metrics.students, note: 'Active roster', target: 'students' },
-        { label: 'Recorded Scores', value: data.metrics.scores, note: 'Graded assessments', target: 'gradebook' },
-        { label: 'Pending Audit Items', value: data.metrics.pendingReviews, note: 'In admin review queue', target: 'logs' },
+        { label: 'Class Avg Grade', value: avgLabel, note: `${data.metrics.atRiskStudents} at risk (<60%)`, target: 'gradebook' },
+        { label: 'Attendance Rate', value: attLabel, note: `${data.metrics.scores} graded scores`, target: 'gradebook' },
       ];
 
   return (
@@ -72,31 +70,37 @@ export function OverviewView({ data, loading, onNavigate }: OverviewViewProps) {
           <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
             <div>
               <h2 className="text-base font-semibold text-slate-900">
-                {isAdmin ? 'Institution Section Summary' : 'Your Handled Sections'}
+                {isAdmin ? 'Institution Section Summary' : 'Your Assigned Sections'}
               </h2>
               <p className="text-xs text-slate-500">
-                Click any section to view enrolled students
+                Click any section to view student averages and roster
               </p>
             </div>
             <button
               type="button"
-              onClick={() => onNavigate('sections')}
+              onClick={() => onNavigate(isAdmin ? 'sections' : 'gradebook')}
               className="text-xs font-medium text-blue-700 hover:text-blue-800 hover:underline whitespace-nowrap shrink-0"
             >
-              Manage sections
+              {isAdmin ? 'Manage sections' : 'Open grade averages'}
             </button>
           </div>
 
           {data.sectionSummaries.length === 0 ? (
             <div className="px-5 py-10 text-center">
-              <p className="text-sm text-slate-600">No sections assigned yet.</p>
-              <button
-                type="button"
-                onClick={() => onNavigate('sections')}
-                className="mt-3 rounded-lg bg-blue-700 px-4 py-2 text-xs font-medium text-white hover:bg-blue-800"
-              >
-                Create First Section
-              </button>
+              <p className="text-sm text-slate-600">
+                {isAdmin
+                  ? 'No sections created yet.'
+                  : 'No sections are assigned to you yet. Ask an administrator to assign your teaching load.'}
+              </p>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('sections')}
+                  className="mt-3 rounded-lg bg-blue-700 px-4 py-2 text-xs font-medium text-white hover:bg-blue-800"
+                >
+                  Create First Section
+                </button>
+              )}
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -106,7 +110,8 @@ export function OverviewView({ data, loading, onNavigate }: OverviewViewProps) {
                     <th className="px-5 py-2.5">Section</th>
                     <th className="px-4 py-2.5">Course</th>
                     <th className="px-4 py-2.5 text-right">Students</th>
-                    <th className="px-4 py-2.5 text-right">Avg Score</th>
+                    <th className="px-4 py-2.5 text-right">Avg Grade</th>
+                    <th className="px-4 py-2.5 text-right">Attendance</th>
                     <th className="px-5 py-2.5 text-right">Absences</th>
                   </tr>
                 </thead>
@@ -128,6 +133,9 @@ export function OverviewView({ data, loading, onNavigate }: OverviewViewProps) {
                       </td>
                       <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-700">
                         {sec.avg_grade_pct !== null ? `${sec.avg_grade_pct}%` : '—'}
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-700">
+                        {sec.attendance_rate !== null ? `${sec.attendance_rate}%` : '—'}
                       </td>
                       <td className="px-5 py-3 text-right font-mono tabular-nums text-slate-600">
                         {sec.absences_count}

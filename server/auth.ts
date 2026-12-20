@@ -113,3 +113,24 @@ export function requireAdmin(
   req.authUser = user;
   next();
 }
+
+export function requireTeacher(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): void {
+  const user = extractAuthUser(req);
+  if (!user) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  if (user.role !== 'teacher') {
+    res.status(403).json({
+      error: 'Only the assigned teacher can manage assessments, record grades, or mark attendance.',
+    });
+    return;
+  }
+  req.authUser = user;
+  next();
+}
+

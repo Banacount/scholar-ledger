@@ -144,7 +144,9 @@ INSERT INTO "CourseSubject" ("CourseID", "SubjectID") VALUES
   (4, 9),
   (5, 10),
   (6, 10),
-  (9, 11);
+  (7, 11),
+  (8, 10),
+  (9, 8), (9, 11);
 
 INSERT INTO "Teacher" ("Name", "Email", "Password") VALUES
   ('Maria Reyes', 'maria.reyes@sample.ph', 'hash_T01'),
@@ -182,22 +184,18 @@ INSERT INTO "Section" ("CourseID", "SectionName") VALUES
   (8, 'CE1C'),
   (9, 'ARCH2A');
 
+-- Teacher -> Subject assignments (derived across all sections of courses taking each subject)
 INSERT INTO "SectionSubject" ("SectionID", "SubjectID", "TeacherID") VALUES
-  (1, 1, 1),
-  (1, 2, 1),
-  (1, 3, 1),
-  (1, 4, 1),
-  (1, 5, 1),
-  (2, 6, 2),
-  (2, 7, 2),
-  (3, 1, 3),
-  (4, 8, 4),
-  (5, 9, 5),
-  (6, 10, 6),
-  (7, 11, 7),
-  (8, 10, 8),
-  (9, 8, 9),
-  (10, 11, 1);
+  (1, 1, 1), (1, 2, 3), (1, 3, 1), (1, 4, 4), (1, 5, 3), (1, 6, 2), (1, 7, 2),
+  (2, 1, 1), (2, 2, 3), (2, 3, 1), (2, 4, 4), (2, 5, 3), (2, 6, 2), (2, 7, 2),
+  (3, 1, 1), (3, 3, 1), (3, 4, 4), (3, 8, 5),
+  (4, 5, 3), (4, 8, 5),
+  (5, 9, 6),
+  (6, 10, 7),
+  (7, 10, 7),
+  (8, 11, 8),
+  (9, 10, 7),
+  (10, 8, 5), (10, 11, 8);
 
 INSERT INTO "Student" ("SectionID", "Name", "Email", "Status") VALUES
   (1, 'Alyssa Cabrera', 'alyssa.cabrera@student.sample.ph', 'Active'),
@@ -228,39 +226,47 @@ INSERT INTO "Assessment" ("SubjectID", "Title", "MaxScore", "AssessmentType") VA
 
 INSERT INTO "StudentScore" ("AssessmentID", "StudentID", "Score", "Remarks") VALUES
   (1, 1, 18.00, 'Complete test cases'),
-  (2, 1, 42.00, 'Take-home pending review'),
-  (1, 2, 15.00, 'Missing Activity 1, Quiz 2'),
+  (2, 1, 42.00, 'Strong implementation'),
+  (4, 1, 91.00, 'Well-normalized ERD'),
+  (1, 2, 15.00, 'Minor syntax issues'),
   (3, 2, 27.00, NULL),
-  (4, 3, 88.00, 'Missing Documentation, Peer form'),
+  (2, 2, 31.00, 'Needs practice on tree traversal'),
+  (4, 3, 88.00, 'Missing peer form'),
+  (3, 3, 19.00, 'Review truth tables'),
+  (1, 3, 14.00, 'Missed edge cases'),
   (5, 4, 45.00, NULL),
+  (6, 4, 18.00, 'Accurate CIDR blocks'),
   (6, 5, 16.00, 'Missing Lab report 1'),
-  (1, 6, 47.00, NULL),
-  (7, 7, 34.00, 'Missing Problem Set 2, 3'),
+  (5, 5, 34.00, 'Late submission'),
+  (1, 6, 17.00, 'Solid practical output'),
+  (7, 7, 34.00, 'Missing Problem Set 2'),
   (8, 8, 9.00, NULL),
-  (9, 9, 38.00, 'Missing Lab 1 report'),
-  (10, 10, 17.00, 'Missing Reflection');
+  (9, 9, 38.00, 'Clear methodology'),
+  (10, 10, 17.00, 'Missing citation'),
+  (10, 13, 18.00, 'Insightful analysis');
 
 INSERT INTO "Attendance" ("StudentID", "SubjectID", "Date", "Status") VALUES
-  (1, 2, '2026-10-01', 'Present'),
-  (2, 2, '2026-10-01', 'Late'),
-  (3, 2, '2026-10-01', 'Present'),
-  (1, 2, '2026-10-03', 'Present'),
-  (2, 2, '2026-10-03', 'Absent'),
-  (3, 2, '2026-10-03', 'Excused'),
+  (1, 1, '2026-10-01', 'Present'),
+  (2, 1, '2026-10-01', 'Late'),
+  (3, 1, '2026-10-01', 'Present'),
+  (1, 1, '2026-10-03', 'Present'),
+  (2, 1, '2026-10-03', 'Absent'),
+  (3, 1, '2026-10-03', 'Excused'),
   (4, 6, '2026-10-02', 'Present'),
-  (5, 6, '2026-10-02', 'Absent');
+  (5, 6, '2026-10-02', 'Absent'),
+  (13, 11, '2026-10-02', 'Present');
 
 INSERT INTO "Log" ("TeacherID", "AdminID", "Reason", "ActionType", "AffectedTable", "AffectedRecordID", "Timestamp", "Status") VALUES
-  (1, 1, 'Corrected score', 'EDIT', 'StudentScore', 2, '2026-09-01 09:15:00', 'Approved'),
-  (2, 1, 'Student dropped', 'DELETE', 'Student', 14, '2026-09-03 10:40:00', 'Approved'),
-  (3, 2, 'Late enrollee', 'ADD', 'Student', 6, '2026-09-04 14:05:00', 'Approved'),
-  (4, 2, 'Wrong student encoded', 'EDIT', 'StudentScore', 9, '2026-09-08 11:20:00', 'Rejected'),
-  (5, 3, 'Section merge', 'DELETE', 'Section', 5, '2026-09-10 15:45:00', 'Rejected'),
-  (6, 3, 'Lab result encoded', 'ADD', 'StudentScore', 11, '2026-09-15 08:30:00', 'Approved'),
-  (7, NULL, 'Fix surname spelling', 'EDIT', 'Student', 10, '2026-09-29 13:00:00', 'Pending'),
-  (8, NULL, 'Match registrar format', 'EDIT', 'Student', 11, '2026-09-30 10:10:00', 'Pending'),
-  (9, NULL, 'Student transferred', 'DELETE', 'Student', 12, '2026-10-01 09:50:00', 'Pending'),
-  (1, NULL, 'New section opened', 'ADD', 'Section', 10, '2026-10-02 16:25:00', 'Pending');
+  (1, 1, 'Corrected exam score after recheck', 'EDIT', 'StudentScore', 2, '2026-09-01 09:15:00', 'Approved'),
+  (NULL, 1, 'Archived withdrawn student', 'DELETE', 'Student', 12, '2026-09-03 10:40:00', 'Approved'),
+  (NULL, 2, 'Enrolled transferee into CS1A', 'ADD', 'Student', 6, '2026-09-04 14:05:00', 'Approved'),
+  (4, 2, 'Wrong student encoded', 'EDIT', 'StudentScore', 15, '2026-09-08 11:20:00', 'Rejected'),
+  (NULL, 3, 'Opened ARCH2A section for term', 'ADD', 'Section', 10, '2026-09-10 15:45:00', 'Approved'),
+  (6, 3, 'Lab result encoded', 'ADD', 'StudentScore', 17, '2026-09-15 08:30:00', 'Approved'),
+  (7, NULL, 'Recheck quiz score key item #4', 'EDIT', 'StudentScore', 18, '2026-09-29 13:00:00', 'Pending'),
+  (2, NULL, 'Late submission penalty adjusted', 'EDIT', 'StudentScore', 13, '2026-09-30 10:10:00', 'Pending'),
+  (1, NULL, 'Added bonus test case credit', 'EDIT', 'StudentScore', 1, '2026-10-01 09:50:00', 'Pending'),
+  (1, NULL, 'Practical exam rubric update', 'EDIT', 'StudentScore', 4, '2026-10-02 16:25:00', 'Pending');
 
 -- 4. Synchronize identity sequences after seeding
 SELECT setval(pg_get_serial_sequence('"Course"', 'CourseID'), COALESCE((SELECT MAX("CourseID") FROM "Course"), 0) + 1, false);

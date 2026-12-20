@@ -8,6 +8,7 @@ export function StatusText({ status }: StatusTextProps) {
   switch (status) {
     case 'Approved':
     case 'Present':
+    case 'Passed':
       return (
         <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 whitespace-nowrap">
           <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
@@ -24,6 +25,7 @@ export function StatusText({ status }: StatusTextProps) {
       );
     case 'Rejected':
     case 'Absent':
+    case 'At Risk':
       return (
         <span className="inline-flex items-center gap-1.5 text-xs font-medium text-red-700 whitespace-nowrap">
           <XCircle className="h-3.5 w-3.5 shrink-0" />

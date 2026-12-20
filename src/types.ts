@@ -32,6 +32,24 @@ export interface TeacherProfile {
   student_count?: number;
 }
 
+export interface TeacherManagedSubject {
+  SubjectID: number;
+  SubjectName: string;
+  courses: Array<{ CourseID: number; CourseName: string }>;
+  sections: Array<{ SectionID: number; SectionName: string; CourseName: string; student_count: number }>;
+  studentCount: number;
+}
+
+export interface TeacherSubjectsRow {
+  TeacherID: number;
+  Name: string;
+  Email: string;
+  subjects: TeacherManagedSubject[];
+  courseCount: number;
+  sectionCount: number;
+  studentCount: number;
+}
+
 export interface Section {
   SectionID: number;
   CourseID: number;
@@ -53,6 +71,8 @@ export interface SectionSubject {
   CourseName?: string;
 }
 
+export type AcademicStanding = 'Passed' | 'At Risk' | 'No Grades';
+
 export interface Student {
   StudentID: number;
   SectionID: number;
@@ -62,8 +82,71 @@ export interface Student {
   SectionName?: string;
   CourseName?: string;
   score_count?: number;
+  subjects_graded?: number;
   avg_percentage?: number | null;
+  equivalent_grade?: string | null;
+  standing?: AcademicStanding;
   absences_count?: number;
+  attendance_total?: number;
+  attendance_rate?: number | null;
+}
+
+export interface SubjectGradeSummary {
+  SubjectID: number;
+  SubjectName: string;
+  TeacherName: string | null;
+  gradedCount: number;
+  totalEarned: number;
+  totalMax: number;
+  averagePct: number | null;
+  equivalentGrade: string | null;
+  standing: AcademicStanding;
+}
+
+export interface StudentGradeSummaryRow {
+  StudentID: number;
+  Name: string;
+  Email: string | null;
+  SectionID: number;
+  SectionName: string;
+  CourseName: string;
+  subjectsGraded: number;
+  scoreCount: number;
+  totalEarned: number;
+  totalMax: number;
+  avgPercentage: number | null;
+  equivalentGrade: string | null;
+  standing: AcademicStanding;
+  attendanceTotal: number;
+  attendanceRate: number | null;
+  absencesCount: number;
+}
+
+export interface StudentReportResponse {
+  student: {
+    StudentID: number;
+    Name: string;
+    Email: string | null;
+    Status: string;
+    SectionID: number;
+    SectionName: string;
+    CourseName: string;
+  };
+  summary: {
+    overallAverage: number | null;
+    equivalentGrade: string | null;
+    standing: AcademicStanding;
+    subjectsGraded: number;
+    totalAssessmentsGraded: number;
+    attendanceRate: number | null;
+    totalAttendanceSessions: number;
+    presentCount: number;
+    lateCount: number;
+    excusedCount: number;
+    absentCount: number;
+  };
+  subjectSummaries: SubjectGradeSummary[];
+  scores: StudentScore[];
 }
 
 export type AssessmentType = 'Exam' | 'Quiz' | 'Assignment' | 'Project';
@@ -136,6 +219,9 @@ export interface DashboardSummary {
     teachers: number;
     totalLogs: number;
     logThreshold: number;
+    avgGradePct: number | null;
+    attendanceRate: number | null;
+    atRiskStudents: number;
   };
   recentLogs: AuditLog[];
   sectionSummaries: Array<{
@@ -144,6 +230,7 @@ export interface DashboardSummary {
     CourseName: string;
     student_count: number;
     avg_grade_pct: number | null;
+    attendance_rate: number | null;
     absences_count: number;
   }>;
 }
@@ -173,7 +260,7 @@ export interface DbTableSummary {
 }
 
 export interface DbOverviewResponse {
-  driver: 'mysql' | 'sqlite';
+  driver: 'postgres' | 'sqlite';
   target: string;
   tables: DbTableSummary[];
   recentChanges: AuditLog[];
