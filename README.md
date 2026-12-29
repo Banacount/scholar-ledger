@@ -13,8 +13,8 @@ Designed to run locally out of the box with **SQLite fallback**, connect seamles
 3. [Quick Start (Run Locally)](#quick-start-run-locally)
 4. [How the System Works](#how-the-system-works)
 5. [Step-by-Step Tutorials](#step-by-step-tutorials)
-   - [Tutorial 1: Teacher Workflow](#tutorial-1-teacher-workflow)
-   - [Tutorial 2: Admin Review & Direct Database Control](#tutorial-2-admin-review--direct-database-control)
+   - [Tutorial 1: Admin / Registrar Workflow](#tutorial-1-admin--registrar-workflow)
+   - [Tutorial 2: Teacher Workflow](#tutorial-2-teacher-workflow)
    - [Tutorial 3: Connect Your Neon PostgreSQL Database](#tutorial-3-connect-your-neon-postgresql-database)
    - [Tutorial 4: Reset & Re-seed via Bruno / API](#tutorial-4-reset--re-seed-via-bruno--api)
    - [Tutorial 5: Deploy to Vercel](#tutorial-5-deploy-to-vercel)
@@ -26,18 +26,18 @@ Designed to run locally out of the box with **SQLite fallback**, connect seamles
 ## Features
 
 - **Role-Based School Responsibilities**
-  - **Admin / Registrar** manages **Catalog** (courses, subjects, curriculum mappings, teacher accounts), **Sections & Teaching Loads**, **Student Enrollment** (enroll, edit, transfer, archive, restore), **Audit Reviews**, and **Direct Database Control** (`/database`). In the Gradebook, Admins have **read-only oversight** and cannot create assessments, alter grades, or mark attendance through the UI or API.
-  - **Teachers** have read-only access to their assigned classes and enrolled students, and exclusively manage **Assessments**, **Student Scores** (strictly bounded by `0 ≤ score ≤ MaxScore`), and **Daily Attendance** for the `SectionSubject` pairs assigned to them.
+  - **Admin / Registrar** manages **Catalog** (courses, subjects, curriculum mappings, teacher accounts), **Teachers & Subjects** (assigning subjects directly to teachers, auto-synced across all courses and sections taking those subjects), **Class Sections**, **Student Enrollment** (enroll, edit, transfer, archive, restore), and **Audit Reviews**. In the Gradebook, Admins have **read-only oversight** and cannot create assessments, alter grades, or mark attendance through the UI or API.
+  - **Teachers** manage **My Subjects** (read-only list of assigned subjects, connected courses, and enrolled students), and exclusively create/edit/delete **Assessments**, **Student Scores** (strictly bounded by `0 ≤ score ≤ MaxScore`), and **Daily Attendance** for their assigned subjects.
 - **4-Layer Academic Management & Grade Averages**
   - **Catalog:** Courses, Subjects, Course-Subject mappings, and Teacher accounts.
-  - **Sections:** Class sections with course and teacher-subject teaching loads.
+  - **Teachers & Subjects / Sections:** Teachers are tied directly to Subjects, and Subjects tie to Courses; new sections automatically inherit each course subject's assigned teacher.
   - **Enrollment:** Enroll, transfer, sort, search, export CSV, soft-archive, and restore students.
-  - **Grades & Reports:** View **Student Averages** (equal-weight mean of per-subject averages), equivalent grades (`1.00`–`5.00`), academic standing (`Passed` / `At Risk` / `No Grades`), attendance rate, and individual **Report Cards** alongside raw scores, assessments, and daily attendance logs.
+  - **Grades & Reports:** View **Student Averages** (equal-weight mean of per-subject averages), equivalent grades (`1.00`–`5.00`, **60% passing**), academic standing (`Passed` / `At Risk` / `No Grades`), attendance rate, and individual **Report Cards** alongside raw scores, assessments, and daily attendance logs.
 - **Accountability & Audit Trail**
   - Sensitive edits and deletions require a documented reason (minimum 3 characters).
   - Teacher grade edits/deletions are queued in `Log` as `Pending` for Admin review; Admin student archives preserve grade and attendance history so records can be restored cleanly.
-- **Admin Database Control Panel (`/database`)**
-  - Inspect all 12 tables, add/edit/delete rows directly, run single-statement SQL queries, view recent change logs, and clear or reset-and-reseed the database.
+- **Admin Database Control Panel (`/database`, menu hidden for now)**
+  - Inspect all 12 tables, add/edit/delete rows directly, run single-statement SQL queries, view recent change logs, and clear or reset-and-reseed the database. *(The sidebar link is currently hidden via `SHOW_DATABASE_CONTROL_MENU = false` in `src/App.tsx`; the route and API remain active.)*
 - **Zero-Config Local Mode + Neon PostgreSQL**
   - Uses Node's built-in SQLite (`data/sms.db`) automatically if `DATABASE_URL` (or `SERVICE_URI`) is not set, or connects to **Neon PostgreSQL** over SSL when configured.
 
@@ -64,12 +64,12 @@ Designed to run locally out of the box with **SQLite fallback**, connect seamles
 │   │   └── StatusText.tsx       # Reusable status display component
 │   │   ├── AuthScreen.tsx       # Sign-in, teacher registration & demo login buttons
 │   │   ├── OverviewView.tsx     # Dashboard KPIs, section summaries & recent logs
-│   │   ├── SectionsView.tsx     # Section & subject-teacher management
+│   │   ├── SectionsView.tsx     # Admin: Teachers & Subjects + Class Sections; Teacher: My Subjects
 │   │   ├── StudentsView.tsx     # Student roster, filtering, CSV export & soft archive
-│   │   ├── GradebookView.tsx    # Scores, Assessments & Attendance tabs
+│   │   ├── GradebookView.tsx    # Averages, Scores, Assessments, Attendance & Report Card modal
 │   │   ├── AuditLogsView.tsx    # Audit review queue & log maintenance
 │   │   ├── CatalogDirectoryView.tsx # Admin courses, subjects & teacher directory
-│   │   └── DatabaseControlView.tsx  # Admin direct table CRUD, SQL console & reset
+│   │   └── DatabaseControlView.tsx  # Admin direct table CRUD, SQL console & reset (menu hidden)
 │   ├── lib/
 │   │   ├── api.ts               # Fetch wrapper with Bearer token & CSV download
 │   │   └── router.ts            # Lightweight SPA history router
@@ -132,8 +132,8 @@ You can click the **Quick Demo Access** cards on the login page or enter these m
 ### 1. Authentication & Role Separation
 - Passwords are salted and hashed using `crypto.scryptSync`. (Pre-seeded sample SQL placeholders such as `hash_T01` / `hash_A01` are also supported for `teacher123` / `admin123`.)
 - Signing in issues a signed stateless **HMAC-SHA256 Bearer token** stored in `localStorage`, making the backend compatible with serverless platforms like Vercel.
-- **Admin / Registrar (`requireAdmin`):** Owns school setup, teacher account creation, section management, teaching load assignments, enrollment/transfers/archiving, audit review, and `/database` control. Grade/assessment/attendance write endpoints return `403 Forbidden` for Admins.
-- **Teacher (`requireTeacher`):** Read-only on assigned sections and enrolled students. Exclusively manages assessments, student scores (`0 ≤ score ≤ MaxScore`), and daily attendance strictly scoped to their assigned `SectionSubject` pairs.
+- **Admin / Registrar (`requireAdmin`):** Owns school setup, teacher account creation, assigning **Teachers to Subjects** (auto-synced to linked courses/sections via `SectionSubject`), section management, enrollment/transfers/archiving, audit review, and `/database` control (sidebar link hidden for now). Grade/assessment/attendance write endpoints return `403 Forbidden` for Admins.
+- **Teacher (`requireTeacher`):** Read-only on **My Subjects** and enrolled students. Exclusively manages assessments, student scores (`0 ≤ score ≤ MaxScore`), and daily attendance strictly scoped to the subjects assigned to them (even if another teacher teaches a different subject in the same section).
 
 ### 2. Grade Average & Standing Computation
 - **Per-Subject Average:** `SUM(Score) / SUM(MaxScore) × 100` (rounded to 1 decimal place).
@@ -174,9 +174,9 @@ You can click the **Quick Demo Access** cards on the login page or enter these m
 ---
 
 ### Tutorial 2: Teacher Workflow
-1. **Sign in** as `maria.reyes@sample.ph` (`teacher123`), or click **New teacher? Register** to create a fresh teacher account (an Admin must then assign a section/subject load before grading).
-2. **View My Classes (`/sections`) & Students (`/students`):**
-   - Browse the sections and enrolled students assigned to you, export CSVs, and click any student to inspect their **Report Card**.
+1. **Sign in** as `maria.reyes@sample.ph` (`teacher123`), or click **New teacher? Register** to create a fresh teacher account (an Admin must then assign subjects to the account before grading).
+2. **View My Subjects (`/sections`) & Students (`/students`):**
+   - Browse the subjects you manage (for example, *Programming* and *Data Structures* across `BSIT` and `BSCS`), jump to enrolled students per section, export CSVs, and click any student to inspect their **Report Card**.
 3. **Manage Assessments, Scores & Attendance (`/gradebook`):**
    - **Student Averages** (`/gradebook/averages`) -> monitor per-student average %, equivalent grade, standing (`Passed` / `At Risk`), attendance %, and export CSV.
    - **Assessments** (`/gradebook/assessments`) -> create, edit, or delete (if ungraded) assessments for subjects you teach, and enter quick scores for enrolled students.
