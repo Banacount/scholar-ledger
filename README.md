@@ -314,3 +314,4 @@ All table and column names use exact double-quoted PascalCase (`"Course"`, `"Cou
 * Grefin Gregg C. Taguran
 * Lavern Kate A. Abejuela
 * Jet Clev R. Tion
+* John Rushell P. Valmoria
