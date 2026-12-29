@@ -1,4 +1,4 @@
-1. Authentication & Role Lookup
+### 1. Authentication & Role Lookup
 Checks login credentials against the Admin or Teacher table before issuing a
 signed token:
 ```sql
@@ -6,7 +6,7 @@ SELECT "AdminID", "Name", "Email", "Password" FROM "Admin" WHERE lower("Email") 
 SELECT "TeacherID", "Name", "Email", "Password" FROM "Teacher" WHERE lower("Email") = ?;
 ```
 
-2. Access Control (Teacher → Subject → Section Check)
+### 2. Access Control (Teacher → Subject → Section Check)
 Before a teacher can grade, edit, or mark attendance, the backend verifies
 ownership via SectionSubject:
 ```sql
@@ -16,7 +16,7 @@ WHERE "SectionID" = ? AND "SubjectID" = ? AND "TeacherID" = ?
 LIMIT 1;
 ```
 
-3. Teacher → Subject → Course Assignment
+### 3. Teacher → Subject → Course Assignment
 When an Admin assigns a subject to a teacher, the backend finds every section
 of every course taking that subject and syncs SectionSubject:
 ```sql
@@ -31,7 +31,7 @@ DELETE FROM "SectionSubject" WHERE "SubjectID" = ?;
 INSERT INTO "SectionSubject" ("SectionID", "SubjectID", "TeacherID") VALUES (?, ?, ?);
 ```
 
-4. Student Enrollment & Soft Archive (Admin Only)
+### 4. Student Enrollment & Soft Archive (Admin Only)
 Instead of hard-deleting students (which would destroy grade history), deleting
 sets Status = 'Archived':
 ```sql
@@ -45,7 +45,7 @@ UPDATE "Student" SET "Name" = ?, "Email" = ?, "SectionID" = ?, "Status" = ? WHER
 UPDATE "Student" SET "Status" = 'Archived' WHERE "StudentID" = ?;
 ```
 
-5. Grade Averages & Report Card Data
+### 5. Grade Averages & Report Card Data
 Scores and attendance are queried separately (to avoid JOIN
 multiplication/inflation), then combined in TypeScript using the 60% passing
 scale (>= 60% = Passed, 3.00 to 1.00):
@@ -68,7 +68,7 @@ JOIN "SectionSubject" ss ON ss."SectionID" = st."SectionID"
   AND ss."TeacherID" = ?;
 ```
 
-6. Grading & Attendance Writes (Teacher Only)
+### 6. Grading & Attendance Writes (Teacher Only)
 Scores are validated (0 ≤ Score ≤ MaxScore) before insert/update; attendance
 updates existing rows or inserts new ones per (StudentID, SubjectID, Date):
 ```sql
@@ -82,7 +82,7 @@ UPDATE "Attendance" SET "Status" = ? WHERE "AttendanceID" = ?;
 INSERT INTO "Attendance" ("StudentID", "SubjectID", "Date", "Status") VALUES (?, ?, ?, ?);
 ```
 
-7. Audit Trail & Admin Review Queue
+### 7. Audit Trail & Admin Review Queue
 Every sensitive action records a Log entry; Admins approve or reject Pending
 entries:
 ```sql
@@ -92,7 +92,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?);
 UPDATE "Log" SET "AdminID" = ?, "Status" = ? WHERE "LogID" = ?;
 ```
 
-8. Key Presentation Takeaway
+### 8. Key Presentation Takeaway
 
 You can highlight three design decisions:
 
